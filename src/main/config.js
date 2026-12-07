@@ -106,10 +106,8 @@ export function normalizeCalibration(value) {
 
 export function normalizeCharacterConfig(value) {
   const character = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-  const figure = character.figure === 'whale' || character.figure === 'zenbot'
-    ? character.figure
-    : 'zenbot';
-  const zenbotRenderer = ['zenbot', 'whale'].includes(character.figure) && ['sprite', 'rig', 'auto'].includes(character.zenbotRenderer)
+  const figure = 'zenbot';
+  const zenbotRenderer = character.figure === 'zenbot' && ['sprite', 'rig', 'auto'].includes(character.zenbotRenderer)
     ? character.zenbotRenderer
     : 'auto';
   const skin = typeof character.skin === 'string'
@@ -120,10 +118,8 @@ export function normalizeCharacterConfig(value) {
     ? character.skins
     : {};
   const skins = {};
-  for (const key of ['zenbot', 'whale']) {
-    if (typeof rawSkins[key] === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(rawSkins[key])) {
-      skins[key] = rawSkins[key];
-    }
+  if (typeof rawSkins.zenbot === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(rawSkins.zenbot)) {
+    skins.zenbot = rawSkins.zenbot;
   }
   return {
     figure,

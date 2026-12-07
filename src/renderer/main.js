@@ -19,7 +19,7 @@ const TERMINAL_LABEL = '终端机器人';
 const TERMINAL_ACCENT = '#6ee7b7';
 const ZENBOT_LABEL = 'zenbot';
 const ZENBOT_ACCENT = '#63d8ff';
-const FIGURE_NAMES = new Set(['zenbot', 'whale']);
+const FIGURE_NAMES = new Set(['zenbot']);
 const initialFigure = FIGURE_NAMES.has(params.get('figure')) ? params.get('figure') : 'zenbot';
 const requestedBase = params.get('characterBase');
 const XINGYIN_BASE = withTrailingSlash(
@@ -83,7 +83,6 @@ let mountedFigure = 'terminal-bot';
 let xingyinFigure = null;
 let xingyinModule = null;
 let zenbotFigure = null;
-let whaleFigure = null;
 let motionControls = null;
 let requestedMotion = null;
 let zenbotModule = null;
@@ -409,38 +408,6 @@ async function createZenbotRigFor(expectedVersion, skin = character.skin) {
   return figure;
 }
 
-async function createWhaleFor(next) {
-  const { createWhaleFigure } = await import('./figures/whale.js');
-  return createWhaleFigure({ skin: next.skin, raster: true });
-}
-
-async function mountWhale(next) {
-  const version = ++characterVersion;
-  figureReady = false;
-  try {
-    const figure = await createWhaleFor(next);
-    if (version !== characterVersion) {
-      disposeStaleFigure(figure);
-      return;
-    }
-    body.setFigure(figure);
-    whaleFigure = figure;
-    zenbotFigure = null;
-    xingyinFigure = null;
-    mountedFigure = 'whale';
-    character = { ...next, figure: 'whale', label: 'DeepSeek 鲸鱼娘' };
-    figureReady = true;
-    applyFigureTheme(figure);
-    applyUpdate(latestUpdate);
-    motionControls?.syncCharacter(character);
-  } catch (error) {
-    if (version !== characterVersion) return;
-    console.error('[codex-pet] whale failed; returning to zenbot', error);
-    await mountZenbot({ ...next, figure: 'zenbot', label: ZENBOT_LABEL, zenbotRenderer: 'auto' });
-    showTransientBubble('鲸鱼娘加载失败，已切回 zenbot', 'error', 3000);
-  }
-}
-
 async function createZenbotFor(next = character, expectedVersion = characterVersion) {
   const requested = next.zenbotRenderer === 'rig' || next.zenbotRenderer === 'auto'
     ? next.zenbotRenderer
@@ -542,7 +509,6 @@ async function mountZenbot(next, { notify = false } = {}) {
     zenbotFigure = figure;
     xingyinFigure = null;
     body.setFigure(figure);
-    whaleFigure = null;
     mountedFigure = 'zenbot';
     mountedZenbotRenderer = created.renderer;
     figure.setCalibration?.({ ...calibration });
@@ -583,7 +549,7 @@ async function mountZenbot(next, { notify = false } = {}) {
 
 async function switchCharacter(next) {
   if (!next || typeof next !== 'object') return;
-  const figure = next.figure === 'whale' ? 'whale' : 'zenbot';
+  const figure = 'zenbot';
   const skin = typeof next.skin === 'string' && next.skin ? next.skin : character.skin;
   const label = typeof next.label === 'string' && next.label
     ? next.label
@@ -618,10 +584,6 @@ async function switchCharacter(next) {
 
   character = selected;
   applyTheme(accent, accent);
-  if (figure === 'whale') {
-    await mountWhale(selected);
-    return;
-  }
   if (figure === 'zenbot') {
     if (zenbotFigure && mountedFigure === 'zenbot' && !rendererChanged) {
       const version = ++characterVersion;
@@ -864,14 +826,7 @@ async function initializeCharacter() {
   const initVersion = ++characterVersion;
   let initialError = null;
   let figure = null;
-  if (initialFigure === 'whale') {
-    try {
-      figure = await createWhaleFor(character);
-    } catch (error) {
-      initialError = error;
-      figure = (await createZenbotFor({ ...character, zenbotRenderer: 'auto' }, initVersion)).figure;
-    }
-  } else if (initialFigure === 'xingyin') {
+  if (initialFigure === 'xingyin') {
     try {
       figure = await createXingyinFor(character);
     } catch (error) {
@@ -890,10 +845,7 @@ async function initializeCharacter() {
   }
 
   if (figure) {
-    if (initialFigure === 'whale' && !initialError) {
-      whaleFigure = figure;
-      mountedFigure = 'whale';
-    } else if (initialFigure === 'zenbot' || initialFigure === 'whale') {
+    if (initialFigure === 'zenbot') {
       zenbotFigure = figure;
       xingyinFigure = null;
       mountedFigure = 'zenbot';

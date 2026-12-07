@@ -15,7 +15,7 @@
 <p align="center">
   <a href="#能力"><img alt="Zenbot Rig" src="https://img.shields.io/badge/Rig-15%20Motions%20%C2%B7%207%20Skins-e63946?style=flat&amp;labelColor=080b11" /></a>
   <a href="#快速开始"><img alt="Runtime" src="https://img.shields.io/badge/Node-22%2B%20%C2%B7%20Electron-e63946?style=flat&amp;labelColor=080b11" /></a>
-  <a href="#验证"><img alt="Tests" src="https://img.shields.io/badge/Tests-197%20Passing-e63946?style=flat&amp;labelColor=080b11" /></a>
+  <a href="#验证"><img alt="Tests" src="https://img.shields.io/badge/Tests-195%20Passing-e63946?style=flat&amp;labelColor=080b11" /></a>
   <a href="#许可"><img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0--or--later%20(kit)-e63946?style=flat&amp;labelColor=080b11" /></a>
 </p>
 
@@ -48,7 +48,6 @@ Zenbot 不试图做成重型多 Agent 控制台、远程同步客户端或语音
 | 模块 | 入口 | 解决的问题 | 当前状态 |
 | :--- | :--- | :--- | :--- |
 | **Zenbot 分件 Rig 与多配色** | [`src/renderer/figures/zenbot-rig.js`](src/renderer/figures/zenbot-rig.js) | 19 分件 + 19 表情 + 15 动作，独立坐姿图对齐与手势联动；支持 7 套配色（极光蓝 / 绯红 Neon / 赤陶 / 紫韵 / 玫红橙 / 暗夜纯黑 / 银白）无闪烁热切换，失败自动回退精灵。 | 稳定可用 |
-| **双角色切换** | [`src/renderer/figures/whale.js`](src/renderer/figures/whale.js) | 除 Zenbot 外内置原版 DeepSeek 鲸鱼娘（8 配色 × 3 服装），各角色皮肤选择独立持久化，互不覆盖。 | 稳定可用 |
 | **袖珍聊天与增量流式** | [`src/renderer/chat.js`](src/renderer/chat.js) | 约 352 × 488 DIP 无边框贴边弹窗，自动择边并按帧跟随人物；支持项目目录搜索、多图粘贴/拖放、增量 DOM 流式更新与按项目隔离草稿。 | 稳定可用 |
 | **多协议 API 与本地记忆** | [`src/main/api-provider.js`](src/main/api-provider.js) | 内置 12 个 API 预设（OpenAI、DeepSeek、OpenRouter、Kimi、Qwen、SiliconFlow、Ollama、Anthropic、Gemini 等），支持流式、停止、超时与本地 JSON 原子写入记忆。 | 稳定可用 |
 | **状态机与动作队列** | [`src/core/pet-state.js`](src/core/pet-state.js) | 可插拔状态机与有界动作队列，多动作连续到达按序播放并输出执行回执，支持 Windows 离线语音转文字与可选关键词唤醒。 | 稳定可用 |
@@ -112,7 +111,7 @@ npm run chat
 | 整体状态、动作与窗口设计 | [`docs/DESIGN.md`](docs/DESIGN.md) |
 | Zenbot 动作接入与 Rig 基准 | [`docs/zenbot/MOTION_INTEGRATION.md`](docs/zenbot/MOTION_INTEGRATION.md) · [`docs/zenbot/MOTION_PARITY.md`](docs/zenbot/MOTION_PARITY.md) · [`docs/zenbot/RIG_CONTRACT.md`](docs/zenbot/RIG_CONTRACT.md) |
 | 历史会话与网关兼容参考 | [`docs/COMPANION-INTEGRATION.md`](docs/COMPANION-INTEGRATION.md) · [`docs/EVENT-PROTOCOL.md`](docs/EVENT-PROTOCOL.md) |
-| 第三方素材与动作底座许可说明 | [`src/renderer/kit/NOTICE.md`](src/renderer/kit/NOTICE.md) · [`assets/characters/whale/NOTICE.md`](assets/characters/whale/NOTICE.md) |
+| 第三方动作底座许可说明 | [`src/renderer/kit/NOTICE.md`](src/renderer/kit/NOTICE.md) · [`src/renderer/kit/LICENSE`](src/renderer/kit/LICENSE) |
 
 ---
 
@@ -121,7 +120,7 @@ npm run chat
 本地全套自动化校验（均在隔离临时目录运行，不触碰用户真实配置与 API Key）：
 
 ```powershell
-# 单元测试（197 项：状态机队列、API 协议、本地记忆、流式增量 DOM、单屏热插拔、Rig 动作与皮肤热切换）
+# 单元测试（195 项：状态机队列、API 协议、本地记忆、流式增量 DOM、单屏热插拔、Rig 动作与皮肤热切换）
 npm test
 
 # Electron 隔离 UI 探针（单屏布局、缩放持久化、目录搜索、图片草稿、模拟流式、焦点隔离与关闭隐藏）
@@ -142,7 +141,7 @@ python scripts/check-zenbot-rig-art.py
 
 ```text
 codex-pet/
-├─ assets/                  # 双主题 SVG 标识、关键词表、Zenbot（含 7 套配色）与鲸鱼娘素材
+├─ assets/                  # 双主题 SVG 标识、关键词表与 Zenbot 素材（含 7 套配色）
 ├─ docs/                    # 设计文档、Zenbot Rig 契约与实机验收图
 ├─ scripts/                 # 配色生成、美术校验、Windows 语音转写与 Electron UI 探针
 ├─ src/
@@ -152,7 +151,7 @@ codex-pet/
 │  ├─ renderer/             # 舞台渲染、Rig 皮肤热切换、增量流式袖珍聊天 UI
 │  ├─ adapters/             # 历史 Codex / 网关事件适配器与 mock 源
 │  └─ voice/                # 可选本地关键词唤醒模块
-└─ tests/                   # 197 项 Node 原生自动化测试
+└─ tests/                   # 195 项 Node 原生自动化测试
 ```
 
 ---
@@ -160,5 +159,5 @@ codex-pet/
 ## 许可
 
 - 本项目自研代码由 `17hwliao` 维护。
-- 动作底座 [`src/renderer/kit/`](src/renderer/kit/NOTICE.md) 与原版鲸鱼娘角色包 [`assets/characters/whale/`](assets/characters/whale/NOTICE.md) 源自 [Coopanion](https://github.com/Pal-AI-Lab/Coopanion)，遵循 **`AGPL-3.0-or-later`** 许可，完整上游许可全文见 [`assets/characters/whale/LICENSE`](assets/characters/whale/LICENSE)。
-- 如需闭源分发或替换许可边界，请先移除或替换 `src/renderer/kit/` 与 `assets/characters/whale/` 目录。
+- 动作底座 [`src/renderer/kit/`](src/renderer/kit/NOTICE.md) 源自 [Coopanion](https://github.com/Pal-AI-Lab/Coopanion)，遵循 **`AGPL-3.0-or-later`** 许可，完整上游许可全文见 [`src/renderer/kit/LICENSE`](src/renderer/kit/LICENSE)。
+- 如需闭源分发或替换许可边界，请先移除或替换 `src/renderer/kit/` 目录。

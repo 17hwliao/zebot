@@ -6,7 +6,7 @@
 
 Coopanion is licensed under AGPL-3.0-or-later, with an additional Steamworks
 section 7 permission. The complete upstream license is included at
-`assets/characters/whale/LICENSE` in this repository.
+`src/renderer/kit/LICENSE` in this repository.
 
 The surrounding Codex Pet code is separated so the kit can later be replaced
 with a clean-room implementation or another licensed renderer.

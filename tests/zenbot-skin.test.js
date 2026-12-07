@@ -12,7 +12,7 @@ import {
 } from '../src/renderer/characters/zenbot-rig-manifest.js';
 import { createZenbotRigFigure } from '../src/renderer/figures/zenbot-rig.js';
 import { normalizeCharacterConfig } from '../src/main/config.js';
-import { buildMenuModel, FIGURE_ZENBOT, FIGURE_WHALE } from '../src/main/menu-model.js';
+import { buildMenuModel, FIGURE_ZENBOT } from '../src/main/menu-model.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -184,14 +184,15 @@ test('zenbot rig hot-switches skins 50 times in place without recreating WebGL c
   rig.dispose();
 });
 
-test('character config isolates zenbot and whale skins and menu exposes zenbot skin submenu', () => {
+test('character config persists zenbot skin, migrates legacy figure, and exposes zenbot skin submenu', () => {
   const cfg = normalizeCharacterConfig({
-    figure: 'zenbot',
+    figure: 'whale',
     skin: 'crimson-default',
     skins: { zenbot: 'crimson-default', whale: 'qwen-cape' },
   });
+  assert.equal(cfg.figure, 'zenbot');
   assert.equal(cfg.skins.zenbot, 'crimson-default');
-  assert.equal(cfg.skins.whale, 'qwen-cape');
+  assert.equal(cfg.skins.whale, undefined);
 
   const zenbotMenu = buildMenuModel({
     figure: FIGURE_ZENBOT,
@@ -206,12 +207,4 @@ test('character config isolates zenbot and whale skins and menu exposes zenbot s
   assert.ok(skinItem, 'zenbot menu should include change-skin submenu');
   assert.equal(skinItem.label, 'zenbot 配色 / 服装');
   assert.equal(skinItem.submenu.find((s) => s.id === 'crimson-default')?.checked, true);
-
-  const whaleMenu = buildMenuModel({
-    figure: FIGURE_WHALE,
-    skin: 'qwen-cape',
-    manifestReady: true,
-    skins: [{ id: 'qwen-cape', label: '紫 · 披风', accent: '#7F69F0' }],
-  });
-  assert.equal(whaleMenu.find((item) => item.id === 'change-skin')?.label, '鲸鱼娘配色 / 服装');
 });

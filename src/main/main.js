@@ -15,7 +15,6 @@ import {
   FIGURE_TERMINAL,
   FIGURE_XINGYIN,
   FIGURE_ZENBOT,
-  FIGURE_WHALE,
   buildMenuModel,
   skinListFromManifest,
 } from './menu-model.js';
@@ -68,7 +67,6 @@ const ZENBOT_MANIFEST = path.join(ZENBOT_ROOT, 'manifest.json');
 const ZENBOT_RIG_MANIFEST = path.join(ZENBOT_ROOT, 'rig/manifest.json');
 const ZENBOT_MANIFEST_MODULE = path.join(RENDERER_ROOT, 'characters/zenbot-manifest.js');
 const ZENBOT_BASE_URL = '/characters/zenbot/';
-const WHALE_ROOT = path.join(CHARACTERS_ROOT, 'whale');
 const TERMINAL_LABEL = '终端机器人';
 const TERMINAL_ACCENT = '#6ee7b7';
 
@@ -80,16 +78,12 @@ function argValue(name) {
 
 function figureName(value) {
   const normalized = value?.trim().toLowerCase();
-  return normalized === FIGURE_WHALE || normalized === FIGURE_ZENBOT
-    ? normalized
-    : null;
+  return normalized === FIGURE_ZENBOT ? normalized : null;
 }
 
-const FIGURE_OVERRIDE = args.has('--whale')
-  ? FIGURE_WHALE
-  : args.has('--zenbot') || args.has('--zenbot-rig')
-    ? FIGURE_ZENBOT
-    : figureName(argValue('figure')) ?? figureName(process.env.CODEX_PET_FIGURE);
+const FIGURE_OVERRIDE = args.has('--zenbot') || args.has('--zenbot-rig')
+  ? FIGURE_ZENBOT
+  : figureName(argValue('figure')) ?? figureName(process.env.CODEX_PET_FIGURE);
 const PREVIEW_SKIN = argValue('skin')?.trim() || null;
 const ZENBOT_RENDERER_OVERRIDE = args.has('--zenbot-rig')
   ? 'rig'
@@ -107,9 +101,9 @@ if (!gotLock) {
     if (commandLine.includes('--chat')) { void openChat(); return; }
     if (!mainWindow || mainWindow.isDestroyed()) return;
     const requested = commandLine.find((argument) => argument.startsWith('--figure='))?.slice('--figure='.length);
-    const figure = commandLine.includes('--whale') ? FIGURE_WHALE
-      : commandLine.includes('--zenbot-rig') || commandLine.includes('--zenbot') ? FIGURE_ZENBOT
-        : figureName(requested);
+    const figure = commandLine.includes('--zenbot-rig') || commandLine.includes('--zenbot')
+      ? FIGURE_ZENBOT
+      : figureName(requested);
     if (figure) void applyCharacterSelection({ figure }, { persist: false });
     mainWindow.show();
     mainWindow.focus();
@@ -188,8 +182,6 @@ let characterCatalog = {
   skins: [],
   defaultSkin: DEFAULT_SKIN,
 };
-let whaleCatalog = { valid: false, skins: [] };
-
 let zenbotCatalog = {
   valid: false,
   manifest: null,
@@ -485,27 +477,6 @@ function preferredSkinId() {
   return muse?.id ?? skins[0]?.id ?? DEFAULT_SKIN;
 }
 
-async function loadWhaleCatalog() {
-  try {
-    const raw = JSON.parse(await fs.readFile(path.join(WHALE_ROOT, 'figure.json'), 'utf8'));
-    const model = JSON.parse(await fs.readFile(path.join(WHALE_ROOT, 'model.json'), 'utf8'));
-    if (raw.id !== 'whale' || !Array.isArray(model.parts)) throw new Error('invalid whale model');
-    const schemes = raw.axes.find((axis) => axis.id === 'scheme').options;
-    const outfits = raw.axes.find((axis) => axis.id === 'outfit').options;
-    const skins = schemes.filter((scheme) => model.schemes.some((item) => item.id === scheme.id && item.ready !== false))
-      .flatMap((scheme) => outfits.map((outfit) => ({
-        id: `${scheme.id}-${outfit.id}`,
-        label: `${scheme.name.zh ?? scheme.name.en} · ${outfit.name.zh ?? outfit.name.en}`,
-        accent: scheme.accent,
-      })));
-    whaleCatalog = { valid: skins.length > 0, skins };
-    console.log(`[codex-pet] whale ready (${skins.length} colour/outfit combinations)`);
-  } catch (error) {
-    whaleCatalog = { valid: false, skins: [] };
-    console.error('[codex-pet] whale unavailable', error.message);
-  }
-}
-
 function resolveSkinId(requested) {
   if (!characterCatalog.valid || !characterCatalog.skins.length) return DEFAULT_SKIN;
   const found = characterCatalog.skins.find((skin) => skin.id === requested);
@@ -535,19 +506,6 @@ function characterFrom(figure, skin, calibration, zenbotRenderer = 'sprite') {
       calibration: normalizedCalibration,
     };
   }
-  if (figure === FIGURE_WHALE && whaleCatalog.valid) {
-    const meta = whaleCatalog.skins.find((item) => item.id === skin)
-      ?? whaleCatalog.skins.find((item) => item.id === 'deepseek-maid')
-      ?? whaleCatalog.skins[0];
-    return {
-      figure: FIGURE_WHALE,
-      skin: meta.id,
-      zenbotRenderer: normalizedRenderer,
-      label: 'DeepSeek 鲸鱼娘',
-      accent: meta?.accent ?? TERMINAL_ACCENT,
-      calibration: normalizedCalibration,
-    };
-  }
   return {
     figure: FIGURE_TERMINAL,
     skin: normalizeCharacterConfig({ skin }).skin,
@@ -561,7 +519,6 @@ function characterFrom(figure, skin, calibration, zenbotRenderer = 'sprite') {
 function initialCharacter() {
   const stored = normalizeCharacterConfig(config.character);
   let figure = FIGURE_OVERRIDE ?? stored.figure;
-  if (figure === FIGURE_WHALE && !whaleCatalog.valid) figure = FIGURE_ZENBOT;
   if (figure === FIGURE_XINGYIN && !characterCatalog.valid) {
     console.warn('[codex-pet] xingyin requested but unavailable; starting terminal bot');
     figure = FIGURE_TERMINAL;
@@ -613,19 +570,14 @@ function menuState(surface) {
     figure: characterState.figure,
     skin: characterState.skin,
     zenbotRenderer: characterState.zenbotRenderer,
-    skins: characterState.figure === FIGURE_WHALE
-      ? whaleCatalog.skins
-      : characterState.figure === FIGURE_ZENBOT && characterState.zenbotRenderer !== 'sprite'
-        ? zenbotRigCatalog.skins
-        : [],
-    manifestReady: characterState.figure === FIGURE_WHALE
-      ? whaleCatalog.valid
-      : characterState.figure === FIGURE_ZENBOT && characterState.zenbotRenderer !== 'sprite'
-        ? zenbotRigCatalog.valid
-        : false,
+    skins: characterState.figure === FIGURE_ZENBOT && characterState.zenbotRenderer !== 'sprite'
+      ? zenbotRigCatalog.skins
+      : [],
+    manifestReady: characterState.figure === FIGURE_ZENBOT && characterState.zenbotRenderer !== 'sprite'
+      ? zenbotRigCatalog.valid
+      : false,
     starAvailable: characterCatalog.valid,
     zenbotAvailable: zenbotCatalog.valid,
-    whaleAvailable: whaleCatalog.valid,
     rigAvailable: zenbotRigCatalog.valid,
     displays: displays.map((display, index) => ({
       id: display.id,
@@ -954,13 +906,10 @@ function applyCharacterSelection(patch = {}, { persist = true } = {}) {
     const previous = characterState;
     try {
       const figure = patch.figure ?? previous.figure;
-      if (figure !== FIGURE_WHALE && figure !== FIGURE_ZENBOT) {
+      if (figure !== FIGURE_ZENBOT) {
         throw new Error(`unknown figure "${figure}"`);
       }
-      if (figure === FIGURE_WHALE && !whaleCatalog.valid) {
-        throw new Error('whale model is not available');
-      }
-      if (figure === FIGURE_ZENBOT && !zenbotCatalog.valid) {
+      if (!zenbotCatalog.valid) {
         throw new Error('zenbot manifest is not available');
       }
       const skin = typeof patch.skin === 'string' ? patch.skin : previous.skin;
@@ -1002,14 +951,13 @@ function applyCharacterSelection(patch = {}, { persist = true } = {}) {
 }
 
 function cycleSkin() {
-  const isWhale = characterState.figure === FIGURE_WHALE;
-  const skins = isWhale
-    ? (whaleCatalog.valid ? whaleCatalog.skins : [])
-    : (zenbotRigCatalog.valid && characterState.zenbotRenderer !== 'sprite' ? zenbotRigCatalog.skins : []);
+  const skins = zenbotRigCatalog.valid && characterState.zenbotRenderer !== 'sprite'
+    ? zenbotRigCatalog.skins
+    : [];
   if (!skins.length) return;
   const index = skins.findIndex((skin) => skin.id === characterState.skin);
   const next = skins[(index + 1) % skins.length];
-  void applyCharacterSelection({ figure: characterState.figure, skin: next.id });
+  void applyCharacterSelection({ figure: FIGURE_ZENBOT, skin: next.id });
 }
 
 function calibrationPayload(value) {
@@ -1042,7 +990,6 @@ function persistCalibration(value) {
 async function boot() {
   config = decryptStoredApiKey(await loadConfig(app.getPath('userData')));
   if (VOICE) config.voice.enabled = true;
-  await loadWhaleCatalog();
   await loadZenbotCatalog();
   await loadZenbotRigCatalog();
   characterState = initialCharacter();
@@ -1053,7 +1000,6 @@ async function boot() {
     mounts: {
       '/characters/xingyin/': XINGYIN_ROOT,
       '/characters/zenbot/': ZENBOT_ROOT,
-      '/characters/whale/': WHALE_ROOT,
     },
   });
   mainWindow = createWindow();

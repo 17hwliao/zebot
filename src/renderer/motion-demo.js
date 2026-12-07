@@ -73,7 +73,7 @@ export function mountMotionControls(body, options = {}) {
   const demo = createMotionDemo(body, { onStatus: (text) => { status.textContent = text; } });
   const figure = document.createElement('select');
   figure.setAttribute('aria-label', '角色');
-  for (const [id, label] of [['zenbot', 'zenbot'], ['whale', 'DeepSeek 鲸鱼娘']]) {
+  for (const [id, label] of [['zenbot', 'zenbot']]) {
     figure.add(new Option(label, id));
   }
   figure.value = options.character.figure;

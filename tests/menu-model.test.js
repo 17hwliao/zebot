@@ -36,12 +36,12 @@ test('only the current xingyin skin is radio checked', () => {
   assert.equal(terminal.some((item) => item.checked), false);
 });
 
-test('character menu offers whale outfits and only zenbot and whale figures', () => {
+test('character menu offers zenbot skins and only the zenbot figure', () => {
   let selectedSkin = null;
   let selectedFigure = null;
   const menu = buildMenuModel({
     visible: true,
-    figure: 'whale',
+    figure: 'zenbot',
     skin: 'formal',
     skins,
     manifestReady: true,
@@ -50,9 +50,9 @@ test('character menu offers whale outfits and only zenbot and whale figures', ()
   });
   const skinMenu = menu.find((item) => item.id === 'change-skin');
   const figureMenu = menu.find((item) => item.id === 'change-figure');
-  assert.equal(skinMenu.label, '鲸鱼娘配色 / 服装');
+  assert.equal(skinMenu.label, 'zenbot 配色 / 服装');
   assert.equal(skinMenu.submenu.find((item) => item.checked).id, 'formal');
-  assert.equal(figureMenu.submenu.find((item) => item.checked).label, 'DeepSeek 鲸鱼娘');
+  assert.equal(figureMenu.submenu.find((item) => item.checked).id, 'zenbot');
   skinMenu.submenu[1].click();
   figureMenu.submenu.find((item) => item.id === 'zenbot').click();
   assert.equal(selectedSkin, 'casual');
@@ -79,7 +79,7 @@ test('display menu appears only with multiple displays and marks the active one'
 
 test('zenbot is offered as a figure and is disabled without its manifest', () => {
   const available = buildFigureItems({ figure: 'zenbot', zenbotAvailable: true });
-  assert.deepEqual(available.map((item) => item.id), ['zenbot', 'whale']);
+  assert.deepEqual(available.map((item) => item.id), ['zenbot']);
   assert.equal(available.find((item) => item.checked).id, 'zenbot');
   assert.equal(available.find((item) => item.id === 'zenbot').enabled, true);
 
@@ -117,10 +117,10 @@ test('renderer submenu appears only while zenbot is the current figure', () => {
 });
 
 test('legacy figures and skins are absent from selectable menus', () => {
-  for (const figure of ['xingyin', 'terminal-bot']) {
+  for (const figure of ['xingyin', 'terminal-bot', 'whale']) {
     const menu = buildMenuModel({ figure, skins, manifestReady: true });
     assert.equal(menu.some((item) => item.id === 'change-skin'), false);
-    assert.deepEqual(menu.find((item) => item.id === 'change-figure').submenu.map((item) => item.id), ['zenbot', 'whale']);
+    assert.deepEqual(menu.find((item) => item.id === 'change-figure').submenu.map((item) => item.id), ['zenbot']);
   }
   const zenbotMenu = buildMenuModel({ figure: 'zenbot', skins, manifestReady: true });
   assert.equal(zenbotMenu.find((item) => item.id === 'change-skin')?.label, 'zenbot 配色 / 服装');

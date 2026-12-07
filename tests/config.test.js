@@ -69,8 +69,8 @@ test('a selected skin survives save and load', async (t) => {
   const root = await temporaryConfig(t);
   const config = structuredClone(DEFAULT_CONFIG);
   config.character = {
-    figure: 'whale',
-    skin: 'deepseek-cape',
+    figure: 'zenbot',
+    skin: 'crimson-default',
     zenbotRenderer: 'auto',
     calibration: { x: -12, y: 5, scale: 1.1 },
   };

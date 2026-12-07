@@ -1,6 +1,5 @@
 export const FIGURE_XINGYIN = 'xingyin';
 export const FIGURE_ZENBOT = 'zenbot';
-export const FIGURE_WHALE = 'whale';
 export const FIGURE_TERMINAL = 'terminal-bot';
 export const DEFAULT_SKIN = 'muse';
 export const ZENBOT_RENDERERS = ['sprite', 'rig', 'auto'];
@@ -115,19 +114,14 @@ export function buildFigureItems(state = {}) {
   const current = characterOf(state);
   const select = typeof state.onSelectFigure === 'function' ? state.onSelectFigure : null;
   const zenbotAvailable = state.zenbotAvailable !== false;
-  const whaleAvailable = state.whaleAvailable !== false;
-  const item = (figure, label, enabled = true) => ({
-    id: figure,
+  return [{
+    id: FIGURE_ZENBOT,
     type: 'radio',
-    label,
-    checked: current.figure === figure,
-    enabled,
-    ...(select ? { click: () => select(figure) } : {}),
-  });
-  return [
-    item(FIGURE_ZENBOT, 'zenbot', zenbotAvailable),
-    item(FIGURE_WHALE, 'DeepSeek 鲸鱼娘', whaleAvailable),
-  ];
+    label: 'zenbot',
+    checked: current.figure === FIGURE_ZENBOT,
+    enabled: zenbotAvailable,
+    ...(select ? { click: () => select(FIGURE_ZENBOT) } : {}),
+  }];
 }
 
 export function buildZenbotRendererItems(state = {}) {
@@ -171,10 +165,10 @@ export function buildMenuModel(state = {}) {
     { type: 'separator' },
   ];
 
-  if ((current.figure === FIGURE_WHALE || current.figure === FIGURE_ZENBOT) && manifestReady && current.skins.length > 0) {
+  if (current.figure === FIGURE_ZENBOT && manifestReady && current.skins.length > 0) {
     menu.push({
       id: 'change-skin',
-      label: current.figure === FIGURE_WHALE ? '鲸鱼娘配色 / 服装' : 'zenbot 配色 / 服装',
+      label: 'zenbot 配色 / 服装',
       submenu: current.skins.map((skin) => ({
         id: skin.id,
         type: 'radio',
