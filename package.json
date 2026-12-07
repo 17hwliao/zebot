@@ -2,6 +2,7 @@
   "name": "codex-pet",
   "version": "0.1.0",
   "private": true,
+  "license": "GPL-3.0-only",
   "type": "module",
   "description": "A local pocket desktop pet with configurable API chat, images, actions, and local memory.",
   "main": "src/main/main.js",
