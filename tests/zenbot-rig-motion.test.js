@@ -58,7 +58,7 @@ function closeStates(actual, expected, epsilon = 1e-4) {
   }
 }
 
-test('motion module exports exactly the 18 contract ids and nine stable deformers', () => {
+test('motion module exports exactly the 18 contract ids and ten stable deformers', () => {
   assert.deepEqual(ZENBOT_RIG_MOTION_IDS, ZENBOT_MOTION_IDS);
   assert.equal(ZENBOT_RIG_MOTION_IDS.length, 18);
   assert.deepEqual(ZENBOT_RIG_DEFORMER_IDS, [
@@ -71,6 +71,7 @@ test('motion module exports exactly the 18 contract ids and nine stable deformer
     'skirt',
     'leg_l',
     'leg_r',
+    'sit_full',
   ]);
   assert.deepEqual(ZENBOT_RIG_GESTURE_IDS, ['nod', 'shake', 'spin', 'wave', 'bow', 'shiver', 'flap']);
   assert.deepEqual(Object.keys(ZENBOT_RIG_MOTION_SPECS), [...ZENBOT_RIG_MOTION_IDS]);
@@ -404,6 +405,42 @@ test('sitting-to-standing continuity uses the kit sit amount instead of snapping
   assert.ok(Math.abs(stand.deformers.leg_l.a - sit.deformers.leg_l.a) < 0.3);
   assert.ok(Math.abs(stand.deformers.leg_r.a - sit.deformers.leg_r.a) < 0.3);
   assert.ok(stand.deformers.body.ty > 7);
+});
+
+test('sit lowers the hips and swaps in the full sitting drawing instead of stretching the skirt', () => {
+  const state = evaluateZenbotRig({ mode: 'sit', modeT: 12, sit: 1 }, 12);
+  assert.ok(state.deformers.body.ty >= 27, 'hips settle close to the floor');
+  assert.ok(state.alpha.sit_full > 0.99, 'sitting drawing is fully visible');
+  for (const id of [
+    'skirt_front', 'skirt_back', 'leg_l', 'leg_r', 'shoe_l', 'shoe_r',
+    'torso', 'jacket_front', 'face_base', 'hair_front', 'arm_l', 'arm_r', 'hand_l', 'hand_r',
+  ]) {
+    assert.ok(state.alpha[id] < 0.01, `${id} standing layer is hidden`);
+  }
+  assert.ok(state.deformers.leg_l.ty <= -27, 'left shoe stays grounded while the body drops');
+  assert.ok(state.deformers.leg_r.ty <= -27, 'right shoe stays grounded while the body drops');
+  assert.equal(state.deformers.leg_l.a, 0, 'legs no longer splay outward');
+  assert.equal(state.deformers.leg_r.a, 0, 'legs no longer splay outward');
+});
+
+test('gestures triggered while seated still animate the sit_full deformer', () => {
+  const calm = evaluateZenbotRig({ mode: 'sit', modeT: 2, sit: 1 }, 2);
+  const nodding = evaluateZenbotRig({
+    mode: 'sit',
+    modeT: 2,
+    sit: 1,
+    gesture: { kind: 'nod', k: 0.25 },
+  }, 2);
+  const shaking = evaluateZenbotRig({
+    mode: 'sit',
+    modeT: 2,
+    sit: 1,
+    gesture: { kind: 'shake', k: 0.25 },
+  }, 2);
+  assert.ok(nodding.alpha.sit_full > 0.99);
+  assert.ok(Math.abs(nodding.deformers.sit_full.a - calm.deformers.sit_full.a) > 1);
+  assert.ok(Math.abs(nodding.deformers.sit_full.ty - calm.deformers.sit_full.ty) > 1);
+  assert.ok(Math.abs(shaking.deformers.sit_full.tx - calm.deformers.sit_full.tx) > 0.5);
 });
 
 test('manifest adapter maps canonical names, aliases, and missing deformers', () => {

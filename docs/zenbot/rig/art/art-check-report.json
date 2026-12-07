@@ -1,9 +1,9 @@
 {
   "manifest": "assets/characters/zenbot/rig/manifest.json",
-  "partsCount": 18,
+  "partsCount": 19,
   "expressionsCount": 19,
   "motionsCount": 18,
-  "deformersCount": 10,
+  "deformersCount": 11,
   "composite": {
     "unionPixels": 917415,
     "differingPixelsGt12": 16858,
@@ -167,6 +167,25 @@
       "id": "skirt_front",
       "parent": "skirt",
       "z": 40
+    },
+    {
+      "path": "assets/characters/zenbot/rig/parts/sit-full.png",
+      "size": [
+        1199,
+        1312
+      ],
+      "alpha_bbox": [
+        0,
+        12,
+        1199,
+        1312
+      ],
+      "nontransparent_pixels": 1017745,
+      "nontransparent_fraction": 0.646973,
+      "sha256": "079e47b00cd515879536f527b1f7ad83cd23783ff36c82f0e87e1c545eb3b2ed",
+      "id": "sit_full",
+      "parent": "sit_full",
+      "z": 80
     },
     {
       "path": "assets/characters/zenbot/rig/parts/jacket-front.png",

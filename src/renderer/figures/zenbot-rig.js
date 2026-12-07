@@ -6,7 +6,10 @@ import {
   createZenbotRigModel,
   getZenbotRigFacePart,
   isZenbotRigError,
+  listZenbotRigSkins,
+  resolveZenbotRigAssetFile,
   resolveZenbotRigExpression,
+  resolveZenbotRigSkin,
   validateZenbotRigManifest,
 } from '../characters/zenbot-rig-manifest.js';
 import { ZENBOT_EXPRESSION_IDS, ZENBOT_MOTION_IDS } from '../characters/zenbot-manifest.js';
@@ -16,7 +19,7 @@ import { sampleZenbotGait, installZenbotGait, constrainZenbotGait } from '../cha
 import { installZenbotHair, anchorZenbotHair } from '../characters/zenbot-hair.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const IMAGE_CACHE_LIMIT = 32;
+const IMAGE_CACHE_LIMIT = 128;
 const RETRY_DELAY_SECONDS = 2.5;
 const DEFAULT_CONTEXT_LOSS_TIMEOUT_MS = 4000;
 
@@ -52,6 +55,7 @@ export const ZENBOT_RIG_PARAM_KEYS = Object.freeze([
   'armLRot', 'armRRot',
   'hairSway', 'skirtSway',
   'legL', 'legR',
+  'sit',
   'turn', 'jaw', 'faceMix',
 ]);
 
@@ -328,15 +332,7 @@ export function evaluateZenbotRigMotion(motion, frame = {}, time = 0, options = 
     }
     case 'sit': {
       const e = smooth(modeT / 0.35);
-      pose.bodyY += 9 * e;
-      pose.legL -= 52 * e;
-      pose.legR -= 52 * e;
-      pose.headRot += 2 * e;
-      pose.armLRot += 8 * e;
-      pose.armRRot -= 8 * e;
-      pose.skirtSway += 3 * e;
-      pose.squash = 0.05 * e;
-      pose.bodyScaleY *= 1 - 0.015 * e;
+      pose.sit = e;
       break;
     }
     case 'sleep': {
@@ -501,10 +497,14 @@ function poseToState(pose, manifest, faceMix) {
   rot('arm_r', { a: pose.armRRot });
   rot('leg_l', { a: pose.legL });
   rot('leg_r', { a: pose.legR });
+  addFallbackSit(states, manifest, pose.sit);
   rot('jaw', { a: pose.jaw * 3.5 });
   const eyelids = manifest.parts.filter((part) => /^eyelid(?:s|_[lr])$/.test(part.id));
   if (eyelids.length) {
-    states.alpha = Object.fromEntries(eyelids.map((part) => [part.id, clamp(pose.blink, 0, 1)]));
+    states.alpha = {
+      ...(states.alpha ?? {}),
+      ...Object.fromEntries(eyelids.map((part) => [part.id, clamp(pose.blink, 0, 1)])),
+    };
   }
   return states;
 }
@@ -521,10 +521,40 @@ function addDeformerState(states, manifest, id, values = {}) {
   };
 }
 
+const FALLBACK_SIT = Object.freeze({
+  bodyDrop: 36,
+  legY: -36,
+});
+
+function addFallbackSit(states, manifest, amount) {
+  const k = clamp(finiteOr(Number(amount), 0), 0, 1);
+  if (k <= 0) return;
+  const sitIn = smooth((k - 0.45) / 0.27);
+  addDeformerState(states, manifest, 'body', { a: -0.6 * k, ty: FALLBACK_SIT.bodyDrop * k });
+  addDeformerState(states, manifest, 'chest', { a: 1 * k, ty: -0.6 * k });
+  addDeformerState(states, manifest, 'head', { a: 1.2 * k, ty: 0.5 * k });
+  addDeformerState(states, manifest, 'arm_l', { a: -34 * k, tx: 4 * k, ty: 1 * k });
+  addDeformerState(states, manifest, 'arm_r', { a: 34 * k, tx: -4 * k, ty: 1 * k });
+  addDeformerState(states, manifest, 'hair_back', { a: 1 * k });
+  addDeformerState(states, manifest, 'skirt', { a: -1.6 * k });
+  addDeformerState(states, manifest, 'leg_l', { ty: FALLBACK_SIT.legY * k });
+  addDeformerState(states, manifest, 'leg_r', { ty: FALLBACK_SIT.legY * k });
+  addDeformerState(states, manifest, 'sit_full', { ty: -12 * (1 - k) });
+  states.alpha = {
+    ...(states.alpha ?? {}),
+    ...Object.fromEntries(
+      manifest.parts.map((part) => [part.id, part.id === 'sit_full' ? sitIn : 1 - sitIn]),
+    ),
+  };
+}
+
 function applyOptionalFaceParts(states, manifest, { blink = 0, mouth = null } = {}) {
   const eyelids = manifest.parts.filter((part) => /^eyelid(?:s|_[lr])$/.test(part.id));
   if (eyelids.length) {
-    states.alpha = Object.fromEntries(eyelids.map((part) => [part.id, clamp(blink, 0, 1)]));
+    states.alpha = {
+      ...(states.alpha ?? {}),
+      ...Object.fromEntries(eyelids.map((part) => [part.id, clamp(blink, 0, 1)])),
+    };
   }
   if (mouth && manifest.deformers.jaw?.kind === 'rot') {
     addDeformerState(states, manifest, 'jaw', { ty: Math.max(0, finiteOr(Number(mouth.height), 0)) });
@@ -724,9 +754,21 @@ export async function createZenbotRigFigure(options = {}) {
   let blinkAge = 9;
   let blinkNext = 1.4 + Math.random() * 2.2;
   let pose = zenbotRigIdlePose(0, {}, manifest.timing);
+  let activeSkin = resolveZenbotRigSkin(options.skin, manifest);
+  let accent = activeSkin.accent;
+  let skinSeq = 0;
+
+  function skinPartFile(part, skin = activeSkin) {
+    return resolveZenbotRigAssetFile(part.file, skin, part.id);
+  }
+
+  function skinExpressionFile(expression, skin = activeSkin) {
+    return resolveZenbotRigAssetFile(expression?.file, skin, null);
+  }
+
   let currentExpression = {
     id: 'neutral',
-    file: manifest.expressions.neutral.file,
+    file: skinExpressionFile(manifest.expressions.neutral, activeSkin),
   };
   let pendingExpression = null;
   let expressionTransition = null;
@@ -747,7 +789,11 @@ export async function createZenbotRigFigure(options = {}) {
     if (currentExpression.file) urls.add(joinUrl(baseUrl, currentExpression.file));
     if (expressionTransition?.file) urls.add(joinUrl(baseUrl, expressionTransition.file));
     if (pendingExpression && manifest.expressions[pendingExpression]) {
-      urls.add(joinUrl(baseUrl, manifest.expressions[pendingExpression].file));
+      urls.add(joinUrl(baseUrl, skinExpressionFile(manifest.expressions[pendingExpression], activeSkin)));
+    }
+    for (const part of manifest.parts) {
+      if (part.id === 'face_base') continue;
+      urls.add(joinUrl(baseUrl, skinPartFile(part, activeSkin)));
     }
     return urls;
   }
@@ -861,14 +907,15 @@ export async function createZenbotRigFigure(options = {}) {
     if (!id || disposed || state !== 'ready') return;
     const expression = manifest.expressions[id];
     if (!expression) return;
-    const file = expression.file;
+    const file = skinExpressionFile(expression, activeSkin);
+    const fallbackFile = expression.file;
 
     if (expressionTransition) {
       if (expressionTransition.toId === id) return;
       finishExpressionTransition();
       if (state === 'failed' || disposed) return;
     }
-    if (currentExpression.id === id) {
+    if (currentExpression.id === id && currentExpression.file === file) {
       faceMix = 0;
       return;
     }
@@ -878,10 +925,11 @@ export async function createZenbotRigFigure(options = {}) {
       return;
     }
 
-    const cached = imageCache.get(joinUrl(baseUrl, file));
+    const cached = imageCache.get(joinUrl(baseUrl, file))
+      ?? (fallbackFile !== file ? imageCache.get(joinUrl(baseUrl, fallbackFile)) : null);
     if (cached?.ready) {
       pendingExpression = null;
-      startExpressionTransition(id, file, cached);
+      startExpressionTransition(id, cached === imageCache.get(joinUrl(baseUrl, file)) ? file : fallbackFile, cached);
       return;
     }
     if (pendingExpression === id) return;
@@ -894,7 +942,7 @@ export async function createZenbotRigFigure(options = {}) {
     }
 
     pendingExpression = id;
-    loadImage(file).then(() => {
+    loadSkinImage(file, fallbackFile).then(() => {
       if (disposed || pendingExpression !== id) return;
       pendingExpression = null;
     }).catch((error) => {
@@ -1047,6 +1095,9 @@ export async function createZenbotRigFigure(options = {}) {
       blink: finiteOr(Number(state.expression?.blink), blink),
       mouth: state.mouth ?? null,
     });
+    if (adapted.alpha && typeof adapted.alpha === 'object') {
+      states.alpha = { ...adapted.alpha, ...(states.alpha ?? {}) };
+    }
     states.mix = expressionTransition ? faceMix : 0;
     return {
       states,
@@ -1063,27 +1114,45 @@ export async function createZenbotRigFigure(options = {}) {
     return poseToState(pose, manifest, 0);
   }
 
-  async function initialiseTextures() {
-    const neutral = manifest.expressions.neutral;
-    let neutralEntry;
+  async function loadSkinImage(primaryFile, fallbackFile = null) {
+    if (!fallbackFile || primaryFile === fallbackFile) {
+      const entry = await loadImage(primaryFile);
+      return { file: primaryFile, entry };
+    }
     try {
-      neutralEntry = await loadImage(neutral.file);
+      const entry = await loadImage(primaryFile);
+      return { file: primaryFile, entry };
+    } catch {
+      const entry = await loadImage(fallbackFile);
+      return { file: fallbackFile, entry };
+    }
+  }
+
+  async function initialiseTextures(skin = activeSkin) {
+    const neutral = manifest.expressions.neutral;
+    const neutralTarget = skinExpressionFile(neutral, skin);
+    let neutralLoaded;
+    try {
+      neutralLoaded = await loadSkinImage(neutralTarget, neutral.file);
     } catch (cause) {
-      const error = wrapError(ZENBOT_RIG_ERROR_CODES.TEXTURE, `failed to load neutral expression ${neutral.file}`, cause);
+      const error = wrapError(ZENBOT_RIG_ERROR_CODES.TEXTURE, `failed to load neutral expression ${neutralTarget}`, cause);
       reportError(error);
       throw error;
     }
     try {
-      uploadImage(faceTexture, neutralEntry);
+      uploadImage(faceTexture, neutralLoaded.entry);
     } catch (cause) {
       const error = wrapError(ZENBOT_RIG_ERROR_CODES.WEBGL, 'failed to upload the neutral expression', cause);
       reportError(error);
       throw error;
     }
-    currentExpression = { id: 'neutral', file: neutral.file };
+    currentExpression = { id: 'neutral', file: neutralLoaded.file };
     try {
-      const closedFace = await loadImage(manifest.expressions.happy.file);
-      faceAnimator = createZenbotFaceAnimator(doc, closedFace.img);
+      const happy = manifest.expressions.happy;
+      if (happy) {
+        const closedFace = await loadSkinImage(skinExpressionFile(happy, skin), happy.file);
+        faceAnimator = createZenbotFaceAnimator(doc, closedFace.entry.img);
+      }
     } catch (error) {
       reportError(error);
     }
@@ -1093,10 +1162,11 @@ export async function createZenbotRigFigure(options = {}) {
     for (const part of manifest.parts) {
       if (part.id === 'face_base' || uploaded.has(part.tex)) continue;
       uploaded.add(part.tex);
-      uploads.push(loadImage(part.file).then((entry) => {
+      const targetFile = skinPartFile(part, skin);
+      uploads.push(loadSkinImage(targetFile, part.file).then(({ entry }) => {
         uploadImage(part.tex, entry);
       }).catch((cause) => {
-        throw wrapError(ZENBOT_RIG_ERROR_CODES.TEXTURE, `failed to load part ${part.id} (${part.file})`, cause);
+        throw wrapError(ZENBOT_RIG_ERROR_CODES.TEXTURE, `failed to load part ${part.id} (${targetFile})`, cause);
       }));
     }
     try {
@@ -1106,6 +1176,68 @@ export async function createZenbotRigFigure(options = {}) {
       reportError(error);
       throw error;
     }
+  }
+
+  async function setSkin(nextSkinId) {
+    if (disposed || state !== 'ready') return false;
+    const target = resolveZenbotRigSkin(nextSkinId, manifest);
+    if (target.id === activeSkin.id) return true;
+    const seq = ++skinSeq;
+
+    const exprId = manifest.expressions[currentExpression.id] ? currentExpression.id : 'neutral';
+    const exprEntry = manifest.expressions[exprId] ?? manifest.expressions.neutral;
+    const exprPromise = loadSkinImage(skinExpressionFile(exprEntry, target), exprEntry.file);
+    const happyEntry = manifest.expressions.happy;
+    const happyPromise = happyEntry
+      ? loadSkinImage(skinExpressionFile(happyEntry, target), happyEntry.file).catch(() => null)
+      : Promise.resolve(null);
+
+    const partJobs = [];
+    const seenTex = new Set([faceTexture]);
+    for (const part of manifest.parts) {
+      if (part.id === 'face_base' || seenTex.has(part.tex)) continue;
+      seenTex.add(part.tex);
+      partJobs.push(
+        loadSkinImage(skinPartFile(part, target), part.file)
+          .then(({ entry }) => ({ tex: part.tex, entry })),
+      );
+    }
+
+    let loadedExpr;
+    let loadedHappy;
+    let loadedParts;
+    try {
+      [loadedExpr, loadedHappy, loadedParts] = await Promise.all([
+        exprPromise,
+        happyPromise,
+        Promise.all(partJobs),
+      ]);
+    } catch (cause) {
+      reportError(wrapError(ZENBOT_RIG_ERROR_CODES.TEXTURE, `failed to switch zenbot skin to ${target.id}`, cause));
+      return false;
+    }
+    if (disposed || state !== 'ready' || seq !== skinSeq) return false;
+
+    try {
+      uploadImage(faceTexture, loadedExpr.entry);
+      for (const item of loadedParts) {
+        uploadImage(item.tex, item.entry);
+      }
+      if (loadedHappy?.entry?.img) {
+        faceAnimator = createZenbotFaceAnimator(doc, loadedHappy.entry.img);
+      }
+    } catch (cause) {
+      failRuntime(wrapError(ZENBOT_RIG_ERROR_CODES.WEBGL, 'failed to upload switched skin textures', cause));
+      return false;
+    }
+
+    activeSkin = target;
+    accent = target.accent;
+    expressionTransition = null;
+    pendingExpression = null;
+    faceMix = 0;
+    currentExpression = { id: exprId, file: loadedExpr.file };
+    return true;
   }
 
   function cleanupInitialisation() {
@@ -1259,7 +1391,8 @@ export async function createZenbotRigFigure(options = {}) {
     const resolved = resolveZenbotRigExpression(name, manifest);
     if (resolved.id && (manifest.expressions[name] || manifest.expressionAliases[name] || ZENBOT_EXPRESSION_IDS.includes(name))) {
       if (!resolved.file) return Promise.resolve();
-      return loadImage(resolved.file).then(() => undefined);
+      const targetFile = resolveZenbotRigAssetFile(resolved.file, activeSkin, null);
+      return loadSkinImage(targetFile, resolved.file).then(() => undefined);
     }
     return Promise.reject(new Error(`unknown zenbot rig preview word: ${name}`));
   }
@@ -1301,7 +1434,6 @@ export async function createZenbotRigFigure(options = {}) {
     } catch {}
   }
 
-  const accent = manifest.defaults.accent;
   const wordList = [...new Set([
     ...ZENBOT_EXPRESSION_IDS,
     ...ZENBOT_MOTION_IDS,
@@ -1340,10 +1472,15 @@ export async function createZenbotRigFigure(options = {}) {
     },
     get particles() { return { ...ZENBOT_PARTICLES }; },
     get accent() { return accent; },
+    get skin() { return activeSkin.id; },
+    get skins() { return listZenbotRigSkins(manifest); },
     get skinMeta() {
+      const hasMultipleSkins = listZenbotRigSkins(manifest).length > 1;
       return {
-        id: manifest.id,
-        label: manifest.name ?? manifest.id.replace(/-rig$/i, ''),
+        id: hasMultipleSkins ? activeSkin.id : manifest.id,
+        schemeId: activeSkin.scheme.id,
+        outfitId: activeSkin.outfit.id,
+        label: hasMultipleSkins ? activeSkin.label : (manifest.name ?? manifest.id.replace(/-rig$/i, '')),
         accent,
         eye: manifest.defaults.eye ?? accent,
       };
@@ -1378,7 +1515,7 @@ export async function createZenbotRigFigure(options = {}) {
       };
     },
     get manifest() { return copyJson(manifest); },
-    setSkin() { return false; },
+    setSkin,
     preloadWord,
     setCalibration,
     dispose,

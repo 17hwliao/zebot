@@ -16,7 +16,8 @@
     "arm_r",
     "skirt",
     "leg_l",
-    "leg_r"
+    "leg_r",
+    "sit_full"
   ],
   "limits": {
     "gazeX": 5,
@@ -118,7 +119,7 @@
       "lasting": true,
       "gesture": false,
       "segments": { "windup": [0, 0.35], "peak": [0.35, 0.6], "tail": ["hold"] },
-      "peakValues": { "bodyOffset": 8.5, "legDegrees": 27, "skirtDegrees": 2.8 }
+      "peakValues": { "bodyOffset": 36, "legDegrees": 0, "sitDrawing": true }
     },
     "sleep": {
       "seconds": 0.8,

@@ -20,6 +20,7 @@ export class PetRuntime extends EventEmitter {
     this.stopped = false;
 
     this.sm.on('update', (update) => this.emit('update', update));
+    this.sm.on('action.receipt', (receipt) => this.emit('action.receipt', receipt));
 
     if (this.mock) {
       this.adapter = new MockAdapter();
@@ -28,12 +29,12 @@ export class PetRuntime extends EventEmitter {
         url: this.config.gateway?.url,
         token: this.config.gateway?.token,
       });
-    } else {
+    } else if (this.config.adapter !== 'local') {
       this.adapter = new CodexSessionTail();
     }
 
-    this.adapter.on('event', (event) => this.handle(event));
-    this.adapter.start();
+    this.adapter?.on('event', (event) => this.handle(event));
+    this.adapter?.start();
     this.timer = setInterval(() => this.sm.tick(), 320);
     this.timer.unref?.();
     this.sm.publish();

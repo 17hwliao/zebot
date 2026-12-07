@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zenbot · 袖珍聊天</title><link rel="stylesheet" href="./chat.css">
+</head>
+<body>
+  <main>
+    <header class="toolbar">
+      <span class="brand-mark" aria-hidden="true">Z</span>
+      <div class="heading"><h1 id="title">随手聊两句</h1><p id="workspace">本地项目</p></div>
+      <div class="scale-controls" aria-label="人物大小"><button id="pet-smaller" title="缩小人物">−</button><button id="pet-scale" title="恢复默认大小">70%</button><button id="pet-larger" title="放大人物">＋</button></div>
+      <button id="close" class="icon-button" aria-label="收起聊天" title="收起聊天">×</button>
+    </header>
+    <div class="project-bar"><button id="browse-toggle" aria-expanded="false" aria-controls="browser">☰ 项目 / 对话</button><span id="connection" role="status">本地准备中</span></div>
+    <div id="error" role="alert" hidden></div>
+    <section class="conversation" id="conversation" aria-label="聊天记录" tabindex="0">
+      <button id="older" hidden>更早消息</button>
+      <div id="welcome"><h2>我在这里。</h2><p>选个项目，写下想法，<br>也可以粘贴或拖入图片。</p><small>会话未连接时，输入留在本地。</small></div>
+      <div id="messages"></div>
+    </section>
+    <section id="requests" aria-label="需要你处理" hidden></section>
+    <form id="composer">
+      <div id="attachments" aria-label="待发送图片"></div>
+      <label class="sr-only" for="draft">消息</label><textarea id="draft" rows="2" placeholder="写点什么…" disabled></textarea>
+      <div class="compose-controls"><button type="button" id="images" disabled>＋ 图片</button><button type="button" id="record" title="语音转成文字" disabled>● 录音</button><span class="control-spacer"></span><button type="button" id="stop" hidden>停止</button><button type="submit" id="send" class="primary" disabled>发送 ↑</button></div>
+      <p class="compose-help"><span id="activity" role="status">准备中…</span></p>
+    </form>
+    <aside class="sidebar" id="browser" aria-label="项目和会话" hidden>
+      <div class="drawer-heading"><strong>项目与对话</strong><button id="browse-close" aria-label="返回聊天">返回 ›</button></div>
+      <label class="field-label" for="project">当前项目文件夹</label><select id="project" disabled><option value="">准备中…</option></select>
+      <div class="workspace-search"><label class="sr-only" for="workspace-search">搜索项目文件夹</label><input id="workspace-search" type="search" placeholder="搜索附近的项目文件夹…"><button id="folder" disabled>浏览</button></div>
+      <div id="workspace-results" aria-live="polite"></div>
+      <div class="chat-list-heading"><label class="sr-only" for="search">搜索聊天</label><input id="search" type="search" placeholder="搜索当前项目的对话…" disabled><button id="new-chat" disabled>＋ 新对话</button></div>
+      <nav id="threads" aria-label="聊天列表"></nav><button id="more-threads" hidden>更多对话</button><div id="pending-links"></div>
+      <details class="settings"><summary>API 与设置</summary>
+        <p class="muted">对话保存在本机；发送时才请求 API。</p>
+        <label class="field-label" for="api-preset">服务商</label>
+        <select id="api-preset"></select>
+        <label class="field-label" for="api-base">API 地址</label>
+        <input id="api-base" type="url" spellcheck="false" autocomplete="off">
+        <label class="field-label" for="api-key">API Key</label>
+        <input id="api-key" type="password" spellcheck="false" autocomplete="off" placeholder="留空则保留已保存的 Key">
+        <label class="field-label" for="api-model">模型</label>
+        <input id="api-model" type="text" list="api-models" spellcheck="false" autocomplete="off">
+        <datalist id="api-models"></datalist>
+        <div class="setting-actions"><button type="button" id="api-save" class="primary">保存</button><button type="button" id="api-test">测试连接</button></div>
+        <p id="api-status" class="muted" role="status"></p>
+        <div class="setting-row"><label><input type="checkbox" id="pin" checked>弹窗置顶</label><label><input type="checkbox" id="startup">开机启动</label></div>
+        <label class="field-label" for="model">本次对话模型（可选）</label>
+        <select id="model" disabled><option value="">沿用 API 设置</option></select>
+        <button type="button" id="audio-file">上传语音文件</button>
+        <button type="button" id="memory-clear">清空本地对话记忆</button>
+      </details>
+      <footer><span>搜索限最近项目及附近两层目录</span><button id="reconnect" title="刷新项目和当前会话">刷新</button></footer>
+    </aside>
+    <input id="audio-picker" class="sr-only" type="file" accept="audio/*" tabindex="-1">
+  </main>
+  <script type="module" src="./chat.js"></script>
+</body>
+</html>

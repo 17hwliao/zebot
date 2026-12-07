@@ -1,5 +1,7 @@
 # Codex Pet 事件协议
 
+> 2026-11-30 起，本协议只作为历史网关兼容参考，不是当前桌宠的 API 对话协议。当前实现见 `docs/COMPANION-INTEGRATION.md`。
+
 版本：`v1`。传输：本地 WebSocket（首选）或 HTTP POST（兼容）。
 
 ## 1. 信封

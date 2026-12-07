@@ -8,6 +8,7 @@ __pycache__/
 !.env.example
 /PROJECT_STATE.md
 /ANTIGRAVITY_TASK.md
+/ORCA_HANDOFF.md
 /docs/zenbot/SIDE_CHAT_RECOVERY.md
 /docs/zenbot/rig/AGY_RESULT.md
 /assets/characters/zenbot/rig/_build/*.png

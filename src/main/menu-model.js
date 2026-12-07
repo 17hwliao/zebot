@@ -171,15 +171,16 @@ export function buildMenuModel(state = {}) {
     { type: 'separator' },
   ];
 
-  if (current.figure === FIGURE_WHALE && manifestReady && current.skins.length > 0) {
+  if ((current.figure === FIGURE_WHALE || current.figure === FIGURE_ZENBOT) && manifestReady && current.skins.length > 0) {
     menu.push({
       id: 'change-skin',
-      label: '鲸鱼娘配色 / 服装',
+      label: current.figure === FIGURE_WHALE ? '鲸鱼娘配色 / 服装' : 'zenbot 配色 / 服装',
       submenu: current.skins.map((skin) => ({
         id: skin.id,
         type: 'radio',
         label: skin.label,
         checked: current.skin === skin.id,
+        ...(skin.accent ? { accent: skin.accent } : {}),
         ...(typeof state.onSelectSkin === 'function' ? { click: () => state.onSelectSkin(skin.id) } : {}),
       })),
     });
@@ -192,15 +193,29 @@ export function buildMenuModel(state = {}) {
       submenu: [
         ['walk', '走路'], ['run', '跑步'], ['stand', '站立'], ['jump', '跳跃'],
         ['hop', '小跳'], ['look', '张望'], ['turn', '转身'], ['nod', '点头'],
-        ['shake', '摇头'], ['spin', '旋转'], ['sit', '坐下'], ['sleep', '睡觉'],
-        ['dizzy', '眩晕'], ['wave', '招手'], ['bow', '鞠躬'], ['shiver', '发抖'],
-        ['flap', '扑腾'], ['dance', '跳舞'],
+        ['shake', '摇头'], ['spin', '旋转'], ['sit', '坐下'], ['wave', '招手'],
+        ['bow', '鞠躬'], ['shiver', '发抖'], ['flap', '扑腾'],
       ].map(([id, label]) => ({
         id,
         label,
         ...(typeof state.onMotion === 'function' ? { click: () => state.onMotion(id) } : {}),
       })),
     },
+    ...(Array.isArray(state.displays) && state.displays.length > 1
+      ? [{
+          id: 'display',
+          label: '显示器',
+          submenu: state.displays.map((display) => ({
+            id: String(display.id),
+            type: 'radio',
+            label: display.label,
+            checked: Boolean(display.checked),
+            ...(typeof state.onSelectDisplay === 'function'
+              ? { click: () => state.onSelectDisplay(display.id) }
+              : {}),
+          })),
+        }]
+      : []),
     {
       id: 'change-figure',
       label: '形象',

@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="zenbot-dark-title zenbot-dark-desc">
+  <title id="zenbot-dark-title">Zenbot</title>
+  <desc id="zenbot-dark-desc">Zenbot dark theme monogram with crimson neon chamfered frame and grid</desc>
+  <defs>
+    <linearGradient id="bg-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d111a"/>
+      <stop offset="100%" stop-color="#03050a"/>
+    </linearGradient>
+    <radialGradient id="glow-dark" cx="50%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#e63946" stop-opacity="0.28"/>
+      <stop offset="70%" stop-color="#e63946" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#e63946" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff5a67"/>
+      <stop offset="55%" stop-color="#e63946"/>
+      <stop offset="100%" stop-color="#b81d2c"/>
+    </linearGradient>
+    <pattern id="grid-dark" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M 16 0 L 0 0 0 16" fill="none" stroke="#e63946" stroke-opacity="0.14" stroke-width="1"/>
+    </pattern>
+    <clipPath id="chamfer-dark">
+      <polygon points="18,6 110,6 122,18 122,110 110,122 18,122 6,110 6,18"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#chamfer-dark)">
+    <rect x="6" y="6" width="116" height="116" fill="url(#bg-dark)"/>
+    <rect x="6" y="6" width="116" height="116" fill="url(#grid-dark)"/>
+    <rect x="6" y="6" width="116" height="116" fill="url(#glow-dark)"/>
+  </g>
+
+  <polygon points="18,6 110,6 122,18 122,110 110,122 18,122 6,110 6,18" fill="none" stroke="#e63946" stroke-opacity="0.65" stroke-width="2"/>
+  <path d="M 12 24 L 12 16 L 16 12 L 24 12 M 104 12 L 112 12 L 116 16 L 116 24 M 116 104 L 116 112 L 112 116 L 104 116 M 24 116 L 16 116 L 12 112 L 12 104" fill="none" stroke="#ff5a67" stroke-width="2" stroke-linecap="square"/>
+
+  <path d="M 36 38 H 92 V 49 L 54 80 H 92 V 92 H 36 V 81 L 74 50 H 36 Z" fill="url(#accent-dark)"/>
+  <rect x="36" y="28" width="8" height="4" fill="#ff5a67"/>
+  <rect x="48" y="28" width="4" height="4" fill="#e63946" fill-opacity="0.7"/>
+  <rect x="84" y="96" width="8" height="4" fill="#ff5a67"/>
+</svg>

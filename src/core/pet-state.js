@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { STATE_EXPRESSION, clip, toolAction, toolLabel } from './actions.js';
+import { EXPRESSIONS, MOTIONS, STATE_EXPRESSION, clip, toolAction, toolLabel } from './actions.js';
 
 const DEFAULTS = {
   sleepAfterMs: 15 * 60 * 1000,
@@ -10,6 +10,8 @@ const DEFAULTS = {
   errorHoldMs: 6000,
   listeningHoldMs: 8000,
   bubbleMax: 110,
+  maxMotionQueue: 8,
+  motionDispatchGapMs: 650,
 };
 
 export const IDLE_MOTIONS = Object.freeze([
@@ -45,6 +47,9 @@ export class PetStateMachine extends EventEmitter {
     this.transientExpression = null;
     this.transientUntil = 0;
     this.pendingMotion = null;
+    this.pendingMotionMeta = null;
+    this.motionQueue = [];
+    this.lastMotionPublishedAt = -Infinity;
     this.bubble = null;
     this.bubbleSeq = 0;
     this.lastPublished = null;
@@ -63,12 +68,28 @@ export class PetStateMachine extends EventEmitter {
     this.lastEventAt = now;
 
     switch (type) {
+      case 'session.selected':
+        this.session = event.session ?? null;
+        this.model = null;
+        this.usage = null;
+        this.turnActive = false;
+        this.activeTools.clear();
+        this.approval = null;
+        this.listening = false;
+        this.listeningUntil = 0;
+        this.speakingUntil = 0;
+        this.happyUntil = 0;
+        this.errorUntil = 0;
+        this.state = 'idle';
+        this.bubble = null;
+        break;
+
       case 'session.attached':
         this.session = event.session ?? this.session;
         this.model = event.model ?? this.model;
         if (this.state === 'offline' || !this.turnActive) this.state = 'idle';
         this.motion('wave');
-        this.bubble = this.makeBubble('Codex 已连接', 'info', 2200);
+        this.bubble = this.makeBubble(event.label ?? '会话已连接', 'info', 2200);
         break;
 
       case 'session.context':
@@ -169,7 +190,7 @@ export class PetStateMachine extends EventEmitter {
         this.happyUntil = now + this.opts.happyHoldMs;
         this.speakingUntil = 0;
         this.state = 'happy';
-        this.motion(['jump', 'dance', 'spin'][Math.floor(this.random() * 3)]);
+        this.motion(['jump', 'spin', 'wave'][Math.floor(this.random() * 3)]);
         this.bubble = this.makeBubble(event.summary ? `完成：${clip(event.summary, 80)}` : '完成 ✓', 'done', this.opts.happyHoldMs);
         break;
 
@@ -223,6 +244,26 @@ export class PetStateMachine extends EventEmitter {
         this.touch(event.kind);
         break;
 
+      case 'pet.action': {
+        const requestId = event.id ?? event.requestId ?? null;
+        if (MOTIONS.includes(event.action)) {
+          this.motion(event.action, {
+            id: requestId,
+            expression: EXPRESSIONS.includes(event.expression) ? event.expression : null,
+            holdMs: Number(event.holdMs) || 2600,
+            explicit: true,
+          });
+          this.lastEventAt = now;
+        } else if (requestId) {
+          this.emitReceipt({ id: requestId, action: event.action ?? null, status: 'dropped', reason: 'invalid-action', at: now });
+        }
+        if (EXPRESSIONS.includes(event.expression) && (!MOTIONS.includes(event.action) || this.pendingMotion === event.action)) {
+          this.transientExpression = event.expression;
+          this.transientUntil = now + Math.max(800, Math.min(8000, Number(event.holdMs) || 2600));
+        }
+        break;
+      }
+
       case 'pet.wake':
         if (this.state === 'sleeping') {
           this.state = 'idle';
@@ -260,7 +301,7 @@ export class PetStateMachine extends EventEmitter {
         this.bubble = this.makeBubble('嘿嘿…', 'react', 1400);
         break;
       case 'throw':
-        this.motion('dizzy');
+        this.motion('shiver');
         this.transientExpression = 'flustered';
         this.transientUntil = now + 1800;
         this.bubble = this.makeBubble('哇——', 'react', 1600);
@@ -283,8 +324,53 @@ export class PetStateMachine extends EventEmitter {
     this.bubble = this.makeBubble(message, 'error', this.opts.errorHoldMs);
   }
 
-  motion(word) {
-    this.pendingMotion = word;
+  emitReceipt(receipt) {
+    if (!receipt) return;
+    this.emit('action.receipt', receipt);
+  }
+
+  motion(word, meta = null) {
+    if (!word) return;
+    const now = this.now();
+    const isExplicit = Boolean(meta?.explicit);
+    const id = meta?.id ?? null;
+    const expression = meta?.expression ?? null;
+    const holdMs = meta?.holdMs ?? 2600;
+    const gap = Math.max(0, Number(this.opts.motionDispatchGapMs) || 0);
+    const cooling = isExplicit && gap > 0 && now - this.lastMotionPublishedAt < gap;
+
+    if (!this.pendingMotion && !cooling) {
+      this.pendingMotion = word;
+      this.pendingMotionMeta = { id, expression, holdMs };
+      return;
+    }
+
+    if (!isExplicit) {
+      this.pendingMotion = word;
+      this.pendingMotionMeta = { id, expression, holdMs };
+      return;
+    }
+
+    const tail = this.motionQueue[this.motionQueue.length - 1];
+    if (tail && tail.word === word && !id) {
+      return;
+    }
+
+    const limit = Math.max(1, Number(this.opts.maxMotionQueue) || 8);
+    while (this.motionQueue.length >= limit) {
+      const dropped = this.motionQueue.shift();
+      this.emitReceipt({
+        id: dropped.id,
+        action: dropped.word,
+        status: 'dropped',
+        reason: 'queue-overflow',
+        at: now,
+      });
+    }
+    this.motionQueue.push({ word, id, expression, holdMs });
+    if (id) {
+      this.emitReceipt({ id, action: word, status: 'queued', at: now });
+    }
   }
 
   makeBubble(text, tone, holdMs) {
@@ -323,8 +409,22 @@ export class PetStateMachine extends EventEmitter {
     }
     if (!this.turnActive && !this.activeTools.size && now - this.lastEventAt > this.opts.sleepAfterMs && this.state !== 'sleeping') {
       this.state = 'sleeping';
-      this.motion('sleep');
+      this.motion('sit');
       changed = true;
+    }
+
+    if (this.motionQueue.length > 0 && !this.pendingMotion) {
+      const gap = Math.max(0, Number(this.opts.motionDispatchGapMs) || 0);
+      if (now - this.lastMotionPublishedAt >= gap) {
+        const next = this.motionQueue.shift();
+        this.pendingMotion = next.word;
+        this.pendingMotionMeta = next;
+        if (next.expression) {
+          this.transientExpression = next.expression;
+          this.transientUntil = now + Math.max(800, Math.min(8000, Number(next.holdMs) || 2600));
+        }
+        changed = true;
+      }
     }
 
     if (changed || this.pendingMotion) return this.publish();
@@ -369,16 +469,26 @@ export class PetStateMachine extends EventEmitter {
   }
 
   publish() {
-    this.state = this.decide();
+    const now = this.now();
+    this.state = this.decide(now);
     const update = this.snapshot();
     const comparable = JSON.stringify({ ...update, rev: 0, motion: null });
     const hasMotion = Boolean(this.pendingMotion);
+    const publishedMotion = this.pendingMotion;
+    const publishedMeta = this.pendingMotionMeta;
     this.pendingMotion = null;
+    this.pendingMotionMeta = null;
     if (!hasMotion && comparable === this.lastPublished) return update;
     this.lastPublished = comparable;
     this.rev += 1;
     update.rev = this.rev;
-    update.motion = hasMotion ? update.motion : null;
+    update.motion = hasMotion ? publishedMotion : null;
+    if (hasMotion) {
+      this.lastMotionPublishedAt = now;
+      if (publishedMeta?.id) {
+        this.emitReceipt({ id: publishedMeta.id, action: publishedMotion, status: 'played', at: now });
+      }
+    }
     this.emit('update', update);
     return update;
   }

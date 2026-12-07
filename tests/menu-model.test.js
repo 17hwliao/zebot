@@ -59,6 +59,24 @@ test('character menu offers whale outfits and only zenbot and whale figures', ()
   assert.equal(selectedFigure, 'zenbot');
 });
 
+test('display menu appears only with multiple displays and marks the active one', () => {
+  let selected = null;
+  const menu = buildMenuModel({
+    displays: [
+      { id: 1, label: '显示器 1（主）', checked: true },
+      { id: 2, label: '显示器 2', checked: false },
+    ],
+    onSelectDisplay: (id) => { selected = id; },
+  });
+  const displayMenu = menu.find((item) => item.id === 'display');
+  assert.equal(displayMenu.submenu.length, 2);
+  assert.equal(displayMenu.submenu.find((item) => item.checked).id, '1');
+  displayMenu.submenu[1].click();
+  assert.equal(selected, 2);
+  const single = buildMenuModel({ displays: [{ id: 1, label: '显示器 1', checked: true }] });
+  assert.equal(single.some((item) => item.id === 'display'), false);
+});
+
 test('zenbot is offered as a figure and is disabled without its manifest', () => {
   const available = buildFigureItems({ figure: 'zenbot', zenbotAvailable: true });
   assert.deepEqual(available.map((item) => item.id), ['zenbot', 'whale']);
@@ -99,11 +117,13 @@ test('renderer submenu appears only while zenbot is the current figure', () => {
 });
 
 test('legacy figures and skins are absent from selectable menus', () => {
-  for (const figure of ['zenbot', 'xingyin', 'terminal-bot']) {
+  for (const figure of ['xingyin', 'terminal-bot']) {
     const menu = buildMenuModel({ figure, skins, manifestReady: true });
     assert.equal(menu.some((item) => item.id === 'change-skin'), false);
     assert.deepEqual(menu.find((item) => item.id === 'change-figure').submenu.map((item) => item.id), ['zenbot', 'whale']);
   }
+  const zenbotMenu = buildMenuModel({ figure: 'zenbot', skins, manifestReady: true });
+  assert.equal(zenbotMenu.find((item) => item.id === 'change-skin')?.label, 'zenbot 配色 / 服装');
 });
 
 test('skin menu is omitted without a valid manifest', () => {

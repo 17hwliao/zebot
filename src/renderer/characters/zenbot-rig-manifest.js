@@ -192,6 +192,72 @@ function safeRelativePath(value, path, { png = true } = {}) {
   return file;
 }
 
+function safeRelativeDir(value, path) {
+  if (value == null || value === '') return '';
+  if (typeof value !== 'string') fail(path, 'must be a string');
+  const trimmed = value.replace(/\/+$/, '');
+  if (!trimmed) return '';
+  const clean = safeRelativePath(trimmed, path, { png: false });
+  return `${clean}/`;
+}
+
+function normaliseSchemes(raw, path, defaultAccent) {
+  if (raw == null) {
+    return [{ id: 'aurora', label: '原版', accent: defaultAccent, dir: '', ready: true }];
+  }
+  if (!Array.isArray(raw) || raw.length === 0) fail(path, 'must be a non-empty array');
+  const schemes = [];
+  const ids = new Set();
+  for (let index = 0; index < raw.length; index += 1) {
+    const entry = raw[index];
+    const entryPath = `${path}[${index}]`;
+    if (!isRecord(entry)) fail(entryPath, 'must be an object');
+    const id = safeId(entry.id, `${entryPath}.id`, PART_ID);
+    if (ids.has(id)) fail(`${entryPath}.id`, `duplicate scheme id ${id}`);
+    ids.add(id);
+    if (entry.ready === false) continue;
+    const label = entry.label == null ? id : requiredString(entry.label, `${entryPath}.label`);
+    const accent = entry.accent == null ? defaultAccent : hexColour(entry.accent, `${entryPath}.accent`);
+    const dir = safeRelativeDir(entry.dir, `${entryPath}.dir`);
+    schemes.push({ id, label, accent, dir, ready: true });
+  }
+  if (schemes.length === 0) {
+    return [{ id: 'aurora', label: '原版', accent: defaultAccent, dir: '', ready: true }];
+  }
+  return schemes;
+}
+
+function normaliseOutfits(raw, path, partIds) {
+  if (raw == null) {
+    return [{ id: 'default', label: '默认', partFiles: {} }];
+  }
+  if (!Array.isArray(raw) || raw.length === 0) fail(path, 'must be a non-empty array');
+  const outfits = [];
+  const ids = new Set();
+  for (let index = 0; index < raw.length; index += 1) {
+    const entry = raw[index];
+    const entryPath = `${path}[${index}]`;
+    if (!isRecord(entry)) fail(entryPath, 'must be an object');
+    const id = safeId(entry.id, `${entryPath}.id`, PART_ID);
+    if (ids.has(id)) fail(`${entryPath}.id`, `duplicate outfit id ${id}`);
+    ids.add(id);
+    const label = entry.label == null ? id : requiredString(entry.label, `${entryPath}.label`);
+    const partFiles = {};
+    if (entry.partFiles != null) {
+      if (!isRecord(entry.partFiles)) fail(`${entryPath}.partFiles`, 'must be an object');
+      for (const [partId, file] of Object.entries(entry.partFiles)) {
+        safeId(partId, `${entryPath}.partFiles.${partId}`, PART_ID);
+        if (partIds && !partIds.has(partId)) {
+          fail(`${entryPath}.partFiles.${partId}`, `references unknown part ${partId}`);
+        }
+        partFiles[partId] = safeRelativePath(file, `${entryPath}.partFiles.${partId}`);
+      }
+    }
+    outfits.push({ id, label, partFiles });
+  }
+  return outfits;
+}
+
 function textureKey(value, path) {
   return safeId(value, path, TEXTURE_ID);
 }
@@ -574,6 +640,9 @@ export function validateZenbotRigManifest(raw, options = {}) {
     faceFile: expressions.neutral.file,
     warnings,
   });
+  const partIdSet = new Set(manifest.parts.map((part) => part.id));
+  manifest.schemes = normaliseSchemes(raw.schemes, 'manifest.schemes', manifest.defaults.accent);
+  manifest.outfits = normaliseOutfits(raw.outfits, 'manifest.outfits', partIdSet);
 
   const aliases = {};
   if (raw.expressionAliases != null) {
@@ -686,4 +755,70 @@ export function listZenbotRigFiles(manifest) {
     if (expression?.file) files.add(expression.file);
   }
   return [...files];
+}
+
+export function listZenbotRigSkins(manifest) {
+  const schemes = Array.isArray(manifest?.schemes) && manifest.schemes.length
+    ? manifest.schemes
+    : [{ id: 'aurora', label: '原版', accent: manifest?.accent ?? '#4D9CFF', dir: '' }];
+  const outfits = Array.isArray(manifest?.outfits) && manifest.outfits.length
+    ? manifest.outfits
+    : [{ id: 'default', label: '默认', partFiles: {} }];
+  const multiOutfit = outfits.length > 1;
+  const skins = [];
+  for (const scheme of schemes) {
+    for (const outfit of outfits) {
+      skins.push({
+        id: `${scheme.id}-${outfit.id}`,
+        schemeId: scheme.id,
+        outfitId: outfit.id,
+        label: multiOutfit ? `${scheme.label} · ${outfit.label}` : scheme.label,
+        accent: scheme.accent ?? manifest?.accent ?? '#4D9CFF',
+      });
+    }
+  }
+  return skins;
+}
+
+export function resolveZenbotRigSkin(skinId, manifest) {
+  const schemes = Array.isArray(manifest?.schemes) && manifest.schemes.length
+    ? manifest.schemes
+    : [{ id: 'aurora', label: '原版', accent: manifest?.accent ?? '#4D9CFF', dir: '' }];
+  const outfits = Array.isArray(manifest?.outfits) && manifest.outfits.length
+    ? manifest.outfits
+    : [{ id: 'default', label: '默认', partFiles: {} }];
+  const raw = typeof skinId === 'string' ? skinId.trim() : '';
+  let scheme = schemes[0];
+  let outfit = outfits[0];
+  if (raw) {
+    const exactScheme = schemes.find((item) => item.id === raw);
+    if (exactScheme) {
+      scheme = exactScheme;
+    } else {
+      const sep = raw.indexOf('-');
+      if (sep > 0) {
+        const sc = schemes.find((item) => item.id === raw.slice(0, sep));
+        const of = outfits.find((item) => item.id === raw.slice(sep + 1));
+        if (sc) scheme = sc;
+        if (of) outfit = of;
+      }
+    }
+  }
+  const multiOutfit = outfits.length > 1;
+  return {
+    id: `${scheme.id}-${outfit.id}`,
+    scheme,
+    outfit,
+    accent: scheme.accent ?? manifest?.accent ?? '#4D9CFF',
+    label: multiOutfit ? `${scheme.label} · ${outfit.label}` : scheme.label,
+  };
+}
+
+export function resolveZenbotRigAssetFile(file, skin, partId = null) {
+  if (!file) return null;
+  if (partId && skin?.outfit?.partFiles?.[partId]) {
+    return skin.outfit.partFiles[partId];
+  }
+  const dir = skin?.scheme?.dir ?? '';
+  return dir ? `${dir}${file}` : file;
 }

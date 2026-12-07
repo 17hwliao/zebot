@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, screen, globalShortcut, Menu, Tray, nativeImage } from 'electron';
+import { app, BrowserWindow, ipcMain, screen, globalShortcut, Menu, Tray, nativeImage, dialog, session, safeStorage } from 'electron';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -20,7 +20,23 @@ import {
   skinListFromManifest,
 } from './menu-model.js';
 import { PetRuntime } from './runtime.js';
+import {
+  listZenbotRigSkins,
+  resolveZenbotRigSkin,
+} from '../renderer/characters/zenbot-rig-manifest.js';
 import { VoiceService } from '../voice/index.js';
+import { CompanionService } from './companion-service.js';
+import { normalizePetScale, pocketBounds, pocketSide } from './pocket-layout.js';
+import {
+  clampAnchorToWorkArea,
+  resolveActiveDisplay,
+} from './display-layout.js';
+import {
+  API_PRESETS,
+  inheritedApiKey,
+  normalizeApiConfig as normalizeProviderApiConfig,
+  publicApiConfig,
+} from './api-provider.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rawArgs = process.argv.slice(1);
@@ -88,6 +104,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', (_event, commandLine) => {
+    if (commandLine.includes('--chat')) { void openChat(); return; }
     if (!mainWindow || mainWindow.isDestroyed()) return;
     const requested = commandLine.find((argument) => argument.startsWith('--figure='))?.slice('--figure='.length);
     const figure = commandLine.includes('--whale') ? FIGURE_WHALE
@@ -100,6 +117,12 @@ if (!gotLock) {
 }
 
 let mainWindow = null;
+let chatWindow = null;
+let chat = null;
+let quitting = false;
+let shuttingDown = false;
+let shutdownComplete = false;
+let shutdownPromise = null;
 let tray = null;
 let server = null;
 let runtime = null;
@@ -107,7 +130,57 @@ let voice = null;
 let config = null;
 let latestUpdate = null;
 let lastHit = false;
-let characterQueue = Promise.resolve();
+let configQueue = Promise.resolve();
+let petAnchor = null;
+let stageDisplayId = null;
+let chatSide = null;
+const SHUTDOWN_TIMEOUT_MS = 5000;
+
+function apiPayload() {
+  let safe;
+  try {
+    safe = publicApiConfig(config.api);
+  } catch {
+    safe = { ...config.api, apiKey: undefined, hasApiKey: Boolean(config.api?.apiKey) };
+  }
+  return {
+    ...safe,
+    presets: API_PRESETS.map((preset) => ({
+      id: preset.id,
+      label: preset.label,
+      protocol: preset.protocol,
+      baseUrl: preset.baseUrl,
+      defaultModel: preset.defaultModel,
+      models: [...preset.models],
+    })),
+  };
+}
+
+function configForDisk(source) {
+  const copy = structuredClone(source);
+  if (copy.api?.apiKey && safeStorage.isEncryptionAvailable()) {
+    copy.api.keyEncrypted = safeStorage.encryptString(copy.api.apiKey).toString('base64');
+    copy.api.apiKey = '';
+  }
+  return copy;
+}
+
+async function persistConfig(next) {
+  await saveConfig(app.getPath('userData'), configForDisk(next));
+}
+
+function decryptStoredApiKey(value) {
+  if (!value?.api?.keyEncrypted) return value;
+  if (!safeStorage.isEncryptionAvailable()) return value;
+  try {
+    value.api.apiKey = safeStorage.decryptString(Buffer.from(value.api.keyEncrypted, 'base64'));
+  } catch (error) {
+    console.error('[codex-pet] failed to decrypt API key', error.message);
+    value.api.apiKey = '';
+  }
+  delete value.api.keyEncrypted;
+  return value;
+}
 
 let characterCatalog = {
   valid: false,
@@ -127,6 +200,7 @@ let zenbotCatalog = {
 let zenbotRigCatalog = {
   valid: false,
   manifest: null,
+  skins: [],
 };
 
 let characterState = {
@@ -142,9 +216,25 @@ function workArea() {
   return screen.getPrimaryDisplay().workArea;
 }
 
+function stageDisplay() {
+  const displays = screen.getAllDisplays();
+  const display = resolveActiveDisplay(
+    displays,
+    stageDisplayId,
+    screen.getCursorScreenPoint(),
+    screen.getPrimaryDisplay().id,
+  ) ?? screen.getPrimaryDisplay();
+  stageDisplayId = display?.id ?? null;
+  return display;
+}
+
+function stageWorkArea() {
+  return stageDisplay()?.workArea ?? workArea();
+}
+
 function placeWindow(win) {
-  const area = workArea();
   if (ACCEPTANCE) {
+    const area = workArea();
     const width = Math.min(900, area.width);
     const height = Math.min(620, area.height);
     win.setBounds({
@@ -155,13 +245,27 @@ function placeWindow(win) {
     });
     return;
   }
-  const height = Math.max(220, Math.min(config.window?.height ?? 420, area.height));
-  win.setBounds({
-    x: area.x,
-    y: area.y + area.height - height,
-    width: area.width,
-    height,
-  });
+  const area = stageWorkArea();
+  const current = win.getBounds();
+  if (Object.keys(area).some((key) => Math.abs(area[key] - current[key]) > 1)) win.setBounds(area);
+}
+
+function displayAreasForWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return [];
+  const bounds = mainWindow.getBounds();
+  const primaryId = screen.getPrimaryDisplay().id;
+  return screen.getAllDisplays().map((display) => ({
+    x: display.workArea.x - bounds.x,
+    y: display.workArea.y - bounds.y,
+    width: display.workArea.width,
+    height: display.workArea.height,
+    primary: display.id === primaryId,
+  }));
+}
+
+function sendDisplays() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('pet:displays', displayAreasForWindow());
 }
 
 function createWindow() {
@@ -182,11 +286,13 @@ function createWindow() {
       preload: path.join(__dirname, '../preload/preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: false,
     },
   });
   win.setMenuBarVisibility(false);
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.setAlwaysOnTop(true, 'floating');
   try {
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -198,11 +304,17 @@ function createWindow() {
 
   win.once('ready-to-show', () => {
     if (ACCEPTANCE) win.show();
-    else win.showInactive();
+    else if (SCREENSHOT) {
+      win.setOpacity(0);
+      win.setIgnoreMouseEvents(true, { forward: true });
+      win.showInactive();
+    } else win.showInactive();
     if (DEV && !SCREENSHOT) win.webContents.openDevTools({ mode: 'detach' });
   });
 
   win.webContents.on('did-finish-load', () => {
+    win.webContents.send('pet:displays', displayAreasForWindow());
+    win.webContents.send('pet:panel', { open: Boolean(chatWindow?.isVisible()) });
     if (latestUpdate) win.webContents.send('pet:update', latestUpdate);
     if (SCREENSHOT) {
       setTimeout(async () => {
@@ -236,6 +348,10 @@ function createWindow() {
     if (SCREENSHOT || ACCEPTANCE) return;
     lastHit = false;
     win.setIgnoreMouseEvents(true, { forward: true });
+  });
+  win.on('focus', () => {
+    if (SCREENSHOT || ACCEPTANCE || win.webContents.isDestroyed()) return;
+    win.webContents.send('pet:hit-reset');
   });
 
   return win;
@@ -344,13 +460,15 @@ async function loadZenbotRigCatalog() {
     if (raw?.id !== 'zenbot-rig') throw new Error('rig manifest id must be "zenbot-rig"');
     if (!Array.isArray(raw.parts) || !raw.parts.length) throw new Error('rig manifest has no parts');
     if (!raw.deformers || typeof raw.deformers !== 'object') throw new Error('rig manifest has no deformers');
-    zenbotRigCatalog = { valid: true, manifest: raw };
+    const skins = listZenbotRigSkins(raw);
+    zenbotRigCatalog = { valid: true, manifest: raw, skins };
     console.log(
       `[codex-pet] zenbot rig manifest ready (${raw.parts.length} parts, `
-      + `${Object.keys(raw.expressions ?? {}).length} expressions)`,
+      + `${Object.keys(raw.expressions ?? {}).length} expressions`
+      + `${skins.length > 1 ? `, ${skins.length} skins` : ''})`,
     );
   } catch (error) {
-    zenbotRigCatalog = { valid: false, manifest: null };
+    zenbotRigCatalog = { valid: false, manifest: null, skins: [] };
     if (error?.code === 'ENOENT') {
       console.log('[codex-pet] zenbot rig not installed; sprite remains the only renderer');
     } else {
@@ -405,12 +523,15 @@ function characterFrom(figure, skin, calibration, zenbotRenderer = 'sprite') {
     ? zenbotRenderer
     : 'sprite';
   if (figure === FIGURE_ZENBOT && zenbotCatalog.valid) {
+    const resolvedSkin = zenbotRigCatalog.valid
+      ? resolveZenbotRigSkin(skin, zenbotRigCatalog.manifest)
+      : null;
     return {
       figure: FIGURE_ZENBOT,
-      skin: normalizeCharacterConfig({ skin }).skin,
+      skin: resolvedSkin?.id ?? normalizeCharacterConfig({ skin }).skin,
       zenbotRenderer: normalizedRenderer,
-      label: zenbotCatalog.label,
-      accent: zenbotCatalog.accent,
+      label: resolvedSkin ? `${zenbotCatalog.label} · ${resolvedSkin.label}` : zenbotCatalog.label,
+      accent: resolvedSkin?.accent ?? zenbotCatalog.accent,
       calibration: normalizedCalibration,
     };
   }
@@ -449,7 +570,7 @@ function initialCharacter() {
     console.warn('[codex-pet] zenbot requested but unavailable; starting terminal bot');
     figure = FIGURE_TERMINAL;
   }
-  const requestedSkin = PREVIEW_SKIN ?? stored.skin;
+  const requestedSkin = PREVIEW_SKIN ?? stored.skins?.[figure] ?? stored.skin;
   const requestedRenderer = ZENBOT_RENDERER_OVERRIDE ?? stored.zenbotRenderer;
   if (ZENBOT_RENDERER_OVERRIDE && !zenbotRigCatalog.valid) {
     console.warn(`[codex-pet] zenbot renderer "${ZENBOT_RENDERER_OVERRIDE}" requested without a valid rig`);
@@ -483,33 +604,63 @@ function sendCharacter() {
 }
 
 function menuState(surface) {
+  const displays = screen.getAllDisplays();
+  const primaryId = screen.getPrimaryDisplay().id;
+  const currentDisplayId = stageDisplay()?.id;
   return {
     surface,
     visible: mainWindow?.isVisible() ?? false,
     figure: characterState.figure,
     skin: characterState.skin,
     zenbotRenderer: characterState.zenbotRenderer,
-    skins: characterState.figure === FIGURE_WHALE ? whaleCatalog.skins : [],
-    manifestReady: whaleCatalog.valid,
+    skins: characterState.figure === FIGURE_WHALE
+      ? whaleCatalog.skins
+      : characterState.figure === FIGURE_ZENBOT && characterState.zenbotRenderer !== 'sprite'
+        ? zenbotRigCatalog.skins
+        : [],
+    manifestReady: characterState.figure === FIGURE_WHALE
+      ? whaleCatalog.valid
+      : characterState.figure === FIGURE_ZENBOT && characterState.zenbotRenderer !== 'sprite'
+        ? zenbotRigCatalog.valid
+        : false,
     starAvailable: characterCatalog.valid,
     zenbotAvailable: zenbotCatalog.valid,
     whaleAvailable: whaleCatalog.valid,
     rigAvailable: zenbotRigCatalog.valid,
+    displays: displays.map((display, index) => ({
+      id: display.id,
+      label: `显示器 ${index + 1}${display.id === primaryId ? '（主）' : ''}`,
+      checked: display.id === currentDisplayId,
+    })),
     onToggleWindow: () => {
       if (!mainWindow) return;
-      if (mainWindow.isVisible()) mainWindow.hide();
+      if (mainWindow.isVisible()) { mainWindow.hide(); chatWindow?.hide(); }
       else mainWindow.showInactive();
     },
     onWake: () => runtime?.input({ type: 'voice.wake', keyword: surface }),
     onSelectSkin: (skin) => {
-      void applyCharacterSelection({ figure: FIGURE_WHALE, skin });
+      void applyCharacterSelection({ figure: characterState.figure, skin });
     },
     onMotion: (word) => mainWindow?.webContents.send('pet:motion', word),
     onSelectFigure: (figure) => {
-      void applyCharacterSelection({ figure, skin: characterState.skin });
+      const rememberedSkin = config.character?.skins?.[figure] ?? characterState.skin;
+      void applyCharacterSelection({ figure, skin: rememberedSkin });
     },
     onSelectZenbotRenderer: (zenbotRenderer) => {
       void applyCharacterSelection({ zenbotRenderer });
+    },
+    onSelectDisplay: (id) => {
+      const next = screen.getAllDisplays().find((display) => String(display.id) === String(id));
+      if (!next || next.id === stageDisplay()?.id) return;
+      stageDisplayId = next.id;
+      chatSide = null;
+      if (petAnchor && next.workArea) {
+        petAnchor = clampAnchorToWorkArea(petAnchor, next.workArea);
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) placeWindow(mainWindow);
+      sendDisplays();
+      if (chatWindow && !chatWindow.isDestroyed()) positionChat(chatWindow);
+      rebuildTrayMenu();
     },
     onQuit: () => app.quit(),
   };
@@ -560,7 +711,7 @@ function electronMenu(items) {
 function rebuildTrayMenu() {
   if (!tray || tray.isDestroyed()) return;
   try {
-    tray.setContextMenu(Menu.buildFromTemplate(electronMenu(buildMenuModel(menuState('tray')))));
+    tray.setContextMenu(Menu.buildFromTemplate(electronMenu(chatMenu('tray'))));
   } catch (error) {
     console.error('[codex-pet] failed to rebuild tray menu', error);
   }
@@ -568,7 +719,7 @@ function rebuildTrayMenu() {
 
 function showMenu() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const menu = Menu.buildFromTemplate(electronMenu(buildMenuModel(menuState('context'))));
+  const menu = Menu.buildFromTemplate(electronMenu(chatMenu('context')));
   menu.popup({ window: mainWindow });
 }
 
@@ -579,16 +730,223 @@ function createTray() {
     tray = new Tray(image);
     tray.setToolTip('Codex Pet');
     rebuildTrayMenu();
-    tray.on('click', () => (mainWindow?.isVisible() ? mainWindow.hide() : mainWindow?.showInactive()));
+    tray.on('click', () => { void openChat(); });
   } catch (error) {
     console.warn('[codex-pet] tray unavailable', error.message);
   }
 }
 
-function queueCharacterTask(task) {
-  const run = characterQueue.then(task, task);
-  characterQueue = run.catch(() => {});
+function chatMenu(surface) {
+  return [
+    { label: '打开袖珍聊天    Ctrl+Alt+C', click: () => { void openChat(); } },
+    { label: '人物大小', submenu: [
+      { label: '放大', click: () => { void setPetScale({ delta: 0.1 }); } },
+      { label: '缩小', click: () => { void setPetScale({ delta: -0.1 }); } },
+      { label: '恢复 70%', click: () => { void setPetScale({ scale: 0.7 }); } },
+    ] },
+    { type: 'separator' },
+    ...buildMenuModel(menuState(surface)),
+  ];
+}
+
+function positionChat(win) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const bounds = mainWindow.getBounds();
+  const anchor = petAnchor
+    ? { x: bounds.x + petAnchor.x, y: bounds.y + petAnchor.y, width: petAnchor.width, height: petAnchor.height }
+    : { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height - 220, width: 150, height: 204 };
+  const matching = Object.fromEntries(Object.entries(anchor).map(([key, value]) => [key, Math.round(value)]));
+  const area = screen.getDisplayMatching(matching).workArea;
+  const side = pocketSide(matching, area, chatSide);
+  const next = pocketBounds(matching, area, side);
+  const current = win.getBounds();
+  chatSide = side;
+  const resized = next.width !== current.width || next.height !== current.height;
+  if (resized) win.setBounds(next);
+  else if (next.x !== current.x || next.y !== current.y) win.setPosition(next.x, next.y);
+}
+
+function setPetScale({ scale, delta } = {}) {
+  return queueCharacterTask(async () => {
+    const requested = typeof delta === 'number' && Number.isFinite(delta)
+      ? config.window.petScale + Math.max(-0.2, Math.min(0.2, delta)) : scale;
+    if (typeof requested !== 'number' || !Number.isFinite(requested)) throw new Error('无效人物大小');
+    const nextScale = normalizePetScale(requested);
+    const next = { ...config, window: { ...config.window, petScale: nextScale } };
+    await persistConfig(next);
+    config.window = next.window;
+    if (mainWindow && !mainWindow.isDestroyed()) placeWindow(mainWindow);
+    for (const win of [mainWindow, chatWindow]) if (win && !win.isDestroyed()) win.webContents.send('pet:scale', nextScale);
+    return nextScale;
+  });
+}
+
+async function openChat() {
+  if (!server || !chat) return;
+  if (chatWindow && !chatWindow.isDestroyed()) {
+    positionChat(chatWindow);
+    if (chatWindow.isMinimized()) chatWindow.restore();
+    chatWindow.show();
+    chatWindow.focus();
+    return;
+  }
+  chatWindow = new BrowserWindow({
+    title: 'Zenbot · 袖珍聊天', width: 352, height: 488,
+    frame: false, transparent: true, resizable: false, maximizable: false,
+    minimizable: false, fullscreenable: false, skipTaskbar: true,
+    show: false, backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/preload.cjs'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+    },
+  });
+  const win = chatWindow;
+  win.setAlwaysOnTop(true, 'floating');
+  positionChat(win);
+  win.setMenuBarVisibility(false);
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.on('close', (event) => { if (!quitting) { event.preventDefault(); win.hide(); } });
+  win.on('show', () => mainWindow?.webContents.send('pet:panel', { open: true }));
+  win.on('hide', () => {
+    win.webContents.send('companion:event', { method: 'ui/hidden', params: {} });
+    mainWindow?.webContents.send('pet:panel', { open: false });
+  });
+  win.on('closed', () => { if (chatWindow === win) chatWindow = null; });
+  win.once('ready-to-show', () => { win.show(); win.focus(); });
+  const url = new URL('/chat.html', server.url);
+  await win.loadURL(url.toString());
+}
+
+function registerChat() {
+  const loginOptions = { path: process.execPath, args: [app.getAppPath(), '--chat'] };
+  chat = new CompanionService({
+    userData: app.getPath('userData'),
+    defaultCwd: app.getAppPath(),
+    searchRoots: [path.join(app.getPath('documents'), 'ChatGPT'), app.getPath('desktop')],
+    apiConfig: config.api,
+    onPetEvent: (event) => runtime?.input(event),
+  });
+  chat.on('event', (event) => {
+    if (chatWindow && !chatWindow.isDestroyed()) chatWindow.webContents.send('companion:event', event);
+  });
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    callback(permission === 'media' && contents === chatWindow?.webContents
+      && !details.mediaTypes?.includes('video')
+      && contents.getURL() === new URL('/chat.html', server.url).toString());
+  });
+  session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) => permission === 'media'
+    && details.mediaType !== 'video'
+    && contents === chatWindow?.webContents);
+  ipcMain.on('pet:open-chat', (event) => {
+    if (event.sender === mainWindow?.webContents) void openChat();
+  });
+  ipcMain.on('pet:anchor', (event, value) => {
+    if (event.sender !== mainWindow?.webContents || !value || ![value.x, value.y, value.width, value.height].every(Number.isFinite)) return;
+    if (value.width <= 0 || value.height <= 0) return;
+    petAnchor = value;
+    if (chatWindow?.isVisible()) positionChat(chatWindow);
+  });
+  ipcMain.handle('pet:set-scale', (event, payload) => {
+    if (![mainWindow?.webContents, chatWindow?.webContents].includes(event.sender) || event.senderFrame !== event.sender.mainFrame) throw new Error('无权修改人物大小');
+    return setPetScale(payload);
+  });
+  const handlers = {
+    bootstrap: async () => ({ ...await chat.bootstrap(), defaultCwd: app.getAppPath(),
+      petScale: config.window.petScale, startup: app.getLoginItemSettings(loginOptions).openAtLogin,
+      pinned: chatWindow?.isAlwaysOnTop() ?? true, api: apiPayload() }),
+    connect: (payload) => chat.connect(payload),
+    disconnect: () => chat.disconnect(),
+    'api-settings': (patch) => queueConfigTask(async () => {
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('无效 API 设置');
+      const merged = { ...config.api, ...patch };
+      if (!Object.prototype.hasOwnProperty.call(patch, 'apiKey')) {
+        merged.apiKey = inheritedApiKey(config.api, patch);
+      }
+      const next = normalizeProviderApiConfig(merged);
+      await persistConfig({ ...config, api: next });
+      config.api = next;
+      const result = await chat.setApiConfig(next);
+      return { ...result, api: apiPayload() };
+    }),
+    'api-test': (patch) => chat.testApi(patch),
+    'memory-clear': () => chat.clearMemory(),
+    'search-workspaces': ({ query }) => chat.workspaces.search(query),
+    'use-workspace': ({ path: directory }) => chat.workspaces.use(directory),
+    hide: () => chatWindow?.hide(),
+    threads: (payload) => chat.threads(payload),
+    read: (payload) => chat.read(payload),
+    select: async ({ threadId }) => {
+      await chat.select(threadId);
+      runtime?.adapter?.stop?.();
+      runtime?.input({ type: 'session.selected', session: threadId });
+      if (threadId) {
+        runtime?.input({ type: 'session.attached', session: threadId });
+        if (chat.active.has(threadId)) runtime?.input({ type: 'turn.started' });
+      }
+    },
+    create: ({ projectId, cwd, model }) => chat.create({ projectId, cwd, model }),
+    send: (payload) => chat.send(payload),
+    interrupt: (payload) => chat.interrupt(payload),
+    answer: (payload) => chat.answer(payload),
+    'choose-folder': async () => {
+      const result = await dialog.showOpenDialog(chatWindow, { properties: ['openDirectory'], title: '选择项目文件夹' });
+      return result.canceled ? null : result.filePaths[0];
+    },
+    'choose-images': async () => {
+      const result = await dialog.showOpenDialog(chatWindow, {
+        properties: ['openFile', 'multiSelections'], title: '添加图片',
+        filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+      });
+      if (result.canceled) return [];
+      if (result.filePaths.length > 8) throw new Error('每次最多添加 8 张图片');
+      const imported = [];
+      try {
+        for (const file of result.filePaths) imported.push(await chat.importImage(file));
+        return imported;
+      } catch (error) {
+        for (const record of imported) await chat.removeAttachment(record.id);
+        throw error;
+      }
+    },
+    'import-attachment': (payload) => chat.importBytes(payload),
+    'remove-attachment': ({ id }) => chat.removeAttachment(id),
+    transcribe: ({ id }) => chat.transcribe(id),
+    settings: ({ pinned, startup }) => {
+      if (typeof pinned === 'boolean') chatWindow?.setAlwaysOnTop(pinned);
+      if (typeof startup === 'boolean') app.setLoginItemSettings({
+        ...loginOptions, openAtLogin: startup, name: 'ZenbotCodexPet',
+      });
+      return { pinned: chatWindow?.isAlwaysOnTop() ?? false, startup: app.getLoginItemSettings(loginOptions).openAtLogin };
+    },
+  };
+  for (const [name, handler] of Object.entries(handlers)) ipcMain.handle(`companion:${name}`, async (event, payload = {}) => {
+    if (event.sender !== chatWindow?.webContents || event.senderFrame !== chatWindow.webContents.mainFrame) {
+      return { ok: false, error: '此窗口无权访问会话' };
+    }
+    try { return { ok: true, data: await handler(payload) }; }
+    catch (error) {
+      const threadId = typeof payload?.threadId === 'string' ? payload.threadId : null;
+      const uncertain = threadId && chat.isUncertain(threadId);
+      return {
+        ok: false,
+        error: String(error.message ?? error),
+        code: error.code,
+        ...(uncertain ? { uncertain: true, threadId } : {}),
+      };
+    }
+  });
+}
+
+function queueConfigTask(task) {
+  if (shuttingDown) return Promise.reject(new Error('应用正在退出，配置未保存'));
+  const run = configQueue.then(task, task);
+  configQueue = run.catch(() => {});
   return run;
+}
+
+function queueCharacterTask(task) {
+  return queueConfigTask(task);
 }
 
 function applyCharacterSelection(patch = {}, { persist = true } = {}) {
@@ -612,16 +970,21 @@ function applyCharacterSelection(patch = {}, { persist = true } = {}) {
       const next = characterFrom(figure, skin, previous.calibration, requestedRenderer);
 
       if (persist) {
+        const nextSkins = {
+          ...(config.character?.skins ?? {}),
+          [next.figure]: next.skin,
+        };
         const nextConfig = {
           ...config,
           character: {
             figure: next.figure,
             skin: next.skin,
+            skins: nextSkins,
             zenbotRenderer: next.zenbotRenderer,
             calibration: normalizeCalibration(next.calibration),
           },
         };
-        await saveConfig(app.getPath('userData'), nextConfig);
+        await persistConfig(nextConfig);
         config.character = nextConfig.character;
       }
 
@@ -639,11 +1002,14 @@ function applyCharacterSelection(patch = {}, { persist = true } = {}) {
 }
 
 function cycleSkin() {
-  if (!whaleCatalog.valid || !whaleCatalog.skins.length) return;
-  const skins = whaleCatalog.skins;
+  const isWhale = characterState.figure === FIGURE_WHALE;
+  const skins = isWhale
+    ? (whaleCatalog.valid ? whaleCatalog.skins : [])
+    : (zenbotRigCatalog.valid && characterState.zenbotRenderer !== 'sprite' ? zenbotRigCatalog.skins : []);
+  if (!skins.length) return;
   const index = skins.findIndex((skin) => skin.id === characterState.skin);
   const next = skins[(index + 1) % skins.length];
-  void applyCharacterSelection({ figure: FIGURE_WHALE, skin: next.id });
+  void applyCharacterSelection({ figure: characterState.figure, skin: next.id });
 }
 
 function calibrationPayload(value) {
@@ -666,7 +1032,7 @@ function persistCalibration(value) {
       ...config,
       character: { ...persisted, calibration },
     };
-    await saveConfig(app.getPath('userData'), nextConfig);
+    await persistConfig(nextConfig);
     config.character = nextConfig.character;
     characterState = { ...characterState, calibration };
     return calibration;
@@ -674,7 +1040,7 @@ function persistCalibration(value) {
 }
 
 async function boot() {
-  config = await loadConfig(app.getPath('userData'));
+  config = decryptStoredApiKey(await loadConfig(app.getPath('userData')));
   if (VOICE) config.voice.enabled = true;
   await loadWhaleCatalog();
   await loadZenbotCatalog();
@@ -691,6 +1057,21 @@ async function boot() {
     },
   });
   mainWindow = createWindow();
+  const refreshDisplays = () => {
+    const prevId = stageDisplayId;
+    const active = stageDisplay();
+    if (active?.id !== prevId) chatSide = null;
+    if (petAnchor && active?.workArea) {
+      petAnchor = clampAnchorToWorkArea(petAnchor, active.workArea);
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) placeWindow(mainWindow);
+    sendDisplays();
+    if (chatWindow && !chatWindow.isDestroyed()) positionChat(chatWindow);
+    rebuildTrayMenu();
+  };
+  screen.on('display-added', refreshDisplays);
+  screen.on('display-removed', refreshDisplays);
+  screen.on('display-metrics-changed', refreshDisplays);
 
   runtime = new PetRuntime({
     config,
@@ -701,6 +1082,7 @@ async function boot() {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pet:update', update);
   });
   if (!ACCEPTANCE) runtime.start();
+  registerChat();
 
   voice = new VoiceService({
     config: config.voice,
@@ -714,24 +1096,34 @@ async function boot() {
   });
   if (config.voice?.enabled) voice.start();
 
-  ipcMain.on('pet:hit', (_event, hit) => {
+  const fromPetWindow = (event) => event.sender === mainWindow?.webContents
+    && event.senderFrame === event.sender.mainFrame;
+
+  ipcMain.on('pet:hit', (event, hit) => {
+    if (!fromPetWindow(event)) return;
     if (!mainWindow || SCREENSHOT || ACCEPTANCE) return;
     const next = Boolean(hit);
     if (next === lastHit) return;
     lastHit = next;
     mainWindow.setIgnoreMouseEvents(!next, { forward: true });
   });
-  ipcMain.on('pet:input', (_event, event) => {
-    if (event && typeof event.type === 'string') runtime?.input(event);
+  ipcMain.on('pet:input', (event, payload) => {
+    if (!fromPetWindow(event)) return;
+    if (payload && typeof payload.type === 'string') runtime?.input(payload);
   });
-  ipcMain.on('pet:menu', () => showMenu());
-  ipcMain.on('pet:quit', () => app.quit());
-  ipcMain.handle('pet:config', () => publicConfig(config));
-  ipcMain.handle('pet:select-character', (_event, patch) => {
+  ipcMain.on('pet:menu', (event) => { if (fromPetWindow(event)) showMenu(); });
+  ipcMain.on('pet:quit', (event) => { if (fromPetWindow(event)) app.quit(); });
+  ipcMain.handle('pet:config', (event) => {
+    if (!fromPetWindow(event)) throw new Error('无权读取桌宠配置');
+    return publicConfig(config);
+  });
+  ipcMain.handle('pet:select-character', (event, patch) => {
+    if (!fromPetWindow(event)) throw new Error('无权切换人物');
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false };
     return applyCharacterSelection({ figure: patch.figure, skin: patch.skin, zenbotRenderer: patch.zenbotRenderer });
   });
-  ipcMain.handle('pet:save-calibration', async (_event, calibration) => {
+  ipcMain.handle('pet:save-calibration', async (event, calibration) => {
+    if (!fromPetWindow(event)) throw new Error('无权修改人物校准');
     try {
       return await persistCalibration(calibration);
     } catch (error) {
@@ -751,32 +1143,31 @@ async function boot() {
   );
   url.searchParams.set('calibrate', CALIBRATE ? '1' : '0');
   url.searchParams.set('calibration', JSON.stringify(characterState.calibration));
+  url.searchParams.set('petScale', String(config.window.petScale));
   if (SCREENSHOT || ACCEPTANCE) url.searchParams.set('preview', '1');
   if (ACCEPTANCE) url.searchParams.set('acceptance', '1');
   if (PREVIEW_WORD) {
     url.searchParams.set('previewWord', PREVIEW_WORD);
     url.searchParams.set(
       'previewWordAt',
-      String(SCREENSHOT ? Math.max(600, SCREENSHOT_DELAY - 450) : 1200),
+      '1200',
     );
   }
   await mainWindow.loadURL(url.toString());
 
   createTray();
+  if (args.has('--chat')) await openChat();
 
   globalShortcut.register('CommandOrControl+Alt+Space', () => {
     runtime?.input({ type: 'voice.wake', keyword: 'hotkey' });
   });
   globalShortcut.register('CommandOrControl+Alt+S', cycleSkin);
+  globalShortcut.register('CommandOrControl+Alt+C', () => { void openChat(); });
   globalShortcut.register('CommandOrControl+Alt+P', () => {
     if (!mainWindow) return;
     mainWindow.isVisible() ? mainWindow.hide() : mainWindow.showInactive();
   });
   globalShortcut.register('CommandOrControl+Alt+Q', () => app.quit());
-
-  screen.on('display-metrics-changed', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) placeWindow(mainWindow);
-  });
 }
 
 if (gotLock) app.whenReady().then(boot).catch((error) => {
@@ -784,14 +1175,57 @@ if (gotLock) app.whenReady().then(boot).catch((error) => {
   app.quit();
 });
 
-app.on('will-quit', () => {
+async function settleShutdownTask(label, task) {
+  try {
+    await task();
+  } catch (error) {
+    console.error(`[codex-pet] ${label} cleanup failed`, error);
+  }
+}
+
+function stopLocalServices() {
   globalShortcut.unregisterAll();
   runtime?.stop();
   voice?.stop();
-  tray?.destroy();
-  server?.close();
+  if (tray && !tray.isDestroyed()) tray.destroy();
+  tray = null;
+}
+
+function beginShutdown(event) {
+  if (shutdownComplete) return;
+  event.preventDefault();
+  if (shuttingDown) return;
+  shuttingDown = true;
+  quitting = true;
+  stopLocalServices();
+
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      console.error(`[codex-pet] shutdown exceeded ${SHUTDOWN_TIMEOUT_MS}ms; exiting`);
+      resolve('timeout');
+    }, SHUTDOWN_TIMEOUT_MS);
+  });
+  const cleanup = Promise.all([
+    settleShutdownTask('config', () => Promise.resolve(configQueue)),
+    settleShutdownTask('conversation', () => chat?.cleanup?.()),
+    settleShutdownTask('static server', () => server?.close?.()),
+  ]);
+  shutdownPromise = Promise.race([cleanup, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+    shutdownComplete = true;
+    app.quit();
+  });
+}
+
+app.on('before-quit', beginShutdown);
+app.on('will-quit', () => {
+  if (!shutdownComplete) {
+    console.error('[codex-pet] will-quit reached before asynchronous cleanup completed');
+  }
+  stopLocalServices();
 });
 
 app.on('window-all-closed', () => {
-  if (!SCREENSHOT) app.quit();
+  if (!tray || SCREENSHOT) app.quit();
 });

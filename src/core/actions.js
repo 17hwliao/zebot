@@ -45,15 +45,12 @@ export const MOTIONS = [
   'shake',
   'spin',
   'sit',
-  'sleep',
-  'dizzy',
   'walk',
   'run',
   'wave',
   'bow',
   'shiver',
   'flap',
-  'dance',
 ];
 
 export const STATE_EXPRESSION = {
@@ -65,7 +62,7 @@ export const STATE_EXPRESSION = {
   listening: 'listening',
   happy: 'happy',
   idle: 'neutral',
-  sleeping: 'sleep',
+  sleeping: 'sleepy',
   offline: 'sleepy',
 };
 

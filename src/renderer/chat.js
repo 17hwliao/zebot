@@ -1,0 +1,892 @@
+import { audioFileToWav } from './audio-input.js';
+import { formatThreadDate } from './date-format.js';
+import { formatPetActionStatus, formatToolDetails, patchRenderedItem } from './chat-render-patch.js';
+
+const elements = Object.fromEntries([...document.querySelectorAll('[id]')].map((element) => [element.id, element]));
+const api = new Proxy({}, { get(_target, method) {
+  if (method === 'onEvent') return window.companion.onEvent;
+  return async (payload) => {
+    const result = await window.companion[method](payload);
+    if (!result.ok) {
+      const error = new Error(result.error);
+      error.code = result.code;
+      error.uncertain = Boolean(result.uncertain);
+      error.threadId = result.threadId;
+      throw error;
+    }
+    return result.data;
+  };
+} });
+const state = {
+  connected: false, projects: [], models: [], projectId: '', thread: null,
+  backend: { connected: false, ready: false, id: null, label: '未连接会话' }, api: null, apiPresets: [], apiBusy: false, workspaceSearchVersion: 0,
+  threads: [], threadCursor: null, listVersion: 0, readVersion: 0, bootVersion: 0,
+  threadsLoading: true,
+  cwd: '', defaultCwd: '', histories: new Map(), drafts: new Map(),
+  active: new Map(), uncertain: new Set(), requests: new Map(), sending: false,
+  processingAudio: false, recording: null, recordStarting: false, importing: false, searchTimer: null,
+};
+let scheduledRender = false;
+let scheduledPatch = false;
+let renderedThreadId = null;
+const renderedNodes = new Map();
+const pendingLivePatches = new Set();
+const UNCERTAIN_ERROR_CODES = new Set([
+  'RESULT_UNKNOWN',
+  'UNCERTAIN',
+  'NETWORK',
+  'TIMEOUT',
+  'PARSE_ERROR',
+  'INCOMPLETE_STREAM',
+  'API_ERROR',
+]);
+
+function node(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+function showError(error) {
+  elements.error.textContent = error?.message ?? String(error);
+  elements.error.hidden = false;
+}
+
+function clearError() { elements.error.hidden = true; }
+function draftKey() { return state.thread?.id ?? `new:${state.projectId}:${state.cwd}`; }
+function currentDraft() {
+  const key = draftKey();
+  if (!state.drafts.has(key)) state.drafts.set(key, { text: '', attachments: [], model: '' });
+  return state.drafts.get(key);
+}
+function saveDraft() {
+  const draft = currentDraft();
+  draft.text = elements.draft.value;
+  draft.model = elements.model.value;
+}
+function restoreDraft() {
+  const draft = currentDraft();
+  elements.draft.value = draft.text;
+  elements.model.value = draft.model;
+  renderAttachments();
+}
+function historyFor(threadId) {
+  if (!state.histories.has(threadId)) state.histories.set(threadId, { turns: new Map(), liveItems: new Map(), nextCursor: null });
+  return state.histories.get(threadId);
+}
+
+function setControls() {
+  const active = state.thread && state.active.has(state.thread.id);
+  const uncertain = state.thread && state.uncertain.has(state.thread.id);
+  const ready = state.connected && state.backend.connected && state.backend.ready !== false;
+  elements.send.disabled = !ready || state.sending || active || uncertain || state.processingAudio || Boolean(state.recording) || state.recordStarting || state.importing;
+  elements.send.textContent = state.sending ? '提交中…' : !ready ? '先配置 API' : '发送 ↑';
+  elements.stop.hidden = !active;
+  elements.draft.disabled = !state.connected;
+  for (const id of ['project', 'new-chat', 'search', 'folder']) elements[id].disabled = !state.connected || state.sending || state.processingAudio || Boolean(state.recording) || state.recordStarting || state.importing;
+  for (const id of ['images', 'audio-file']) elements[id].disabled = !state.connected || state.sending || state.processingAudio || Boolean(state.recording) || state.recordStarting || state.importing;
+  elements.model.disabled = !ready || state.sending || state.processingAudio || Boolean(state.recording) || state.recordStarting || state.importing;
+  elements.record.disabled = !state.connected || state.sending || state.processingAudio || state.recordStarting || state.importing;
+  elements.record.textContent = state.recording ? '■ 结束录音' : '● 录音';
+  elements.record.classList.toggle('recording', Boolean(state.recording));
+  elements.activity.textContent = state.processingAudio ? '正在本机转写语音，请稍候…'
+    : state.recording ? '录音中，结束后可修改识别文字（最长 2 分钟）'
+      : uncertain ? '发送结果不明，请点击刷新核实记录'
+        : active ? '正在处理…' : ready ? 'Enter 发送 · Shift+Enter 换行 · 记忆保存在本机'
+          : state.connected ? '先在“API 与设置”中填写 API Key 和模型' : '本地面板未就绪，请刷新重试';
+}
+
+function renderThreads() {
+  elements.threads.replaceChildren();
+  if (state.threadsLoading) elements.threads.append(node('p', 'muted', '正在读取聊天列表…'));
+  else if (!state.threads.length) elements.threads.append(node('p', 'muted', state.backend.connected ? '此项目暂无聊天，可以新建对话。' : '连接会话后，可在这里选择对话。'));
+  for (const thread of state.threads) {
+    const button = node('button', `thread${thread.id === state.thread?.id ? ' selected' : ''}`);
+    button.type = 'button';
+    button.title = thread.name || thread.preview || thread.id;
+    button.append(node('strong', '', thread.name || thread.preview?.slice(0, 80) || '未命名聊天'));
+    const date = formatThreadDate(thread.updatedAt);
+    button.append(node('small', '', `${date}${state.active.has(thread.id) ? ' · 处理中' : ''}`));
+    button.addEventListener('click', () => { if (!button.disabled) void openThread(thread); });
+    button.disabled = state.sending || state.processingAudio || Boolean(state.recording) || state.recordStarting || state.importing;
+    elements.threads.append(button);
+  }
+  elements['more-threads'].hidden = !state.threadCursor;
+}
+
+async function loadThreads(append = false) {
+  const version = ++state.listVersion;
+  const projectId = state.projectId;
+  const searchTerm = elements.search.value;
+  state.threadsLoading = true; renderThreads();
+  elements['more-threads'].disabled = true;
+  try {
+    const page = await api.threads({ projectId, searchTerm, cursor: append ? state.threadCursor : null });
+    if (version !== state.listVersion) return;
+    state.threads = append ? [...state.threads, ...page.data.filter((thread) => !state.threads.some((existing) => existing.id === thread.id))] : page.data;
+    state.threadCursor = page.nextCursor;
+    state.threadsLoading = false; renderThreads();
+  } catch (error) {
+    if (version === state.listVersion) { state.threadsLoading = false; renderThreads(); showError(error); }
+  } finally {
+    if (version === state.listVersion) elements['more-threads'].disabled = false;
+  }
+}
+
+function renderHeading() {
+  const project = state.projects.find((item) => item.id === state.projectId);
+  elements.title.textContent = state.thread?.name || state.thread?.preview?.slice(0, 70) || '随手聊两句';
+  elements.workspace.textContent = state.thread?.cwd || project?.roots?.[0]?.path || state.cwd || state.defaultCwd;
+  elements.workspace.title = elements.workspace.textContent;
+}
+
+async function newChat({ projectId = state.projectId, cwd = state.cwd } = {}) {
+  if (state.sending || state.processingAudio || state.recording || state.recordStarting || state.importing) return;
+  saveDraft();
+  clearError();
+  ++state.readVersion;
+  state.projectId = projectId;
+  state.cwd = cwd;
+  state.thread = null;
+  await api.select({ threadId: null }).catch(showError);
+  restoreDraft();
+  renderHeading(); renderMessages(); renderRequests(); renderThreads(); setControls();
+  elements.draft.focus();
+}
+
+async function openThread(thread, refresh = false) {
+  if (state.sending || state.processingAudio || state.recording || state.recordStarting || state.importing) return;
+  saveDraft();
+  clearError();
+  const version = ++state.readVersion;
+  const history = historyFor(thread.id);
+  history.liveItems.clear();
+  elements.older.disabled = false;
+  state.thread = thread;
+  restoreDraft(); renderHeading(); renderMessages(); renderThreads(); renderRequests(); setControls();
+  elements.activity.textContent = '正在读取聊天…';
+  try {
+    await api.select({ threadId: thread.id });
+    const result = await api.read({ threadId: thread.id });
+    if (version !== state.readVersion) return;
+    history.turns = new Map(result.data.slice().reverse().map((turn) => [turn.id, turn]));
+    history.nextCursor = result.nextCursor;
+    state.thread = result.thread;
+    if (result.activeTurnId) state.active.set(thread.id, result.activeTurnId);
+    else state.active.delete(thread.id);
+    state.uncertain.delete(thread.id);
+    renderHeading(); renderMessages(); setControls();
+    if (!refresh) elements.conversation.scrollTop = elements.conversation.scrollHeight;
+  } catch (error) {
+    if (version === state.readVersion) { showError(error); setControls(); }
+  }
+}
+
+function itemText(item) {
+  if (item.type === 'userMessage') return item.content.map((input) => input.type === 'text' ? input.text
+    : ['image', 'localImage'].includes(input.type) ? '▧ 图片附件' : ['audio', 'localAudio'].includes(input.type) ? '♫ 语音附件' : '').filter(Boolean).join('\n');
+  return item.text ?? '';
+}
+
+function renderItem(item) {
+  if (['userMessage', 'agentMessage', 'plan'].includes(item.type)) {
+    const message = node('article', `message ${item.type === 'userMessage' ? 'user' : 'agent'}`);
+    if (item.id) message.dataset.itemId = item.id;
+    const role = node('div', 'role', item.type === 'userMessage' ? '你' : item.type === 'plan' ? '执行计划' : '助手');
+    const content = node('div', 'content', itemText(item));
+    if (item.type !== 'userMessage') {
+      const copy = node('button', 'copy', '复制');
+      copy.type = 'button';
+      copy.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(content.textContent ?? ''); copy.textContent = '已复制'; }
+        catch { showError(new Error('复制失败，可直接选择回复文字复制')); }
+      });
+      role.append(copy);
+    }
+    message.append(role, content);
+    return { element: message, record: { element: message, content } };
+  }
+  if (['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'webSearch', 'collabAgentToolCall'].includes(item.type)) {
+    const message = node('details', 'message tool');
+    message.dataset.itemId = item.id;
+    const labels = { commandExecution: '执行命令', fileChange: '文件变更', mcpToolCall: '调用工具', dynamicToolCall: '调用工具', webSearch: '搜索', collabAgentToolCall: '协作任务' };
+    message.append(node('summary', '', `${labels[item.type]} · ${item.tool || item.status || '处理中'}`));
+    const details = node('pre', '', formatToolDetails(item));
+    message.append(details);
+    return { element: message, record: { element: message, details } };
+  }
+  if (item.type === 'petAction') {
+    const message = node('div', 'message tool');
+    if (item.id) message.dataset.itemId = item.id;
+    const statusText = formatPetActionStatus(item.status);
+    const label = node('strong', '', `动作 · ${item.action ?? '执行'}`);
+    if (item.expression) label.append(node('small', '', ` · 表情 ${item.expression}`));
+    if (statusText) label.append(node('small', '', ` · ${statusText}`));
+    message.append(label);
+    return { element: message, record: { element: message } };
+  }
+  return null;
+}
+
+function renderMessages() {
+  const nearBottom = elements.conversation.scrollHeight - elements.conversation.scrollTop - elements.conversation.clientHeight < 100;
+  const expanded = new Set([...elements.messages.querySelectorAll('details[open]')].map((entry) => entry.dataset.itemId));
+  elements.messages.replaceChildren();
+  renderedNodes.clear();
+  pendingLivePatches.clear();
+  renderedThreadId = state.thread?.id ?? null;
+  elements.older.hidden = true;
+  if (!state.thread) { elements.welcome.hidden = false; return; }
+  const history = historyFor(state.thread.id);
+  const turns = new Map(history.turns);
+  for (const live of history.liveItems.values()) {
+    if (!turns.has(live.turnId)) turns.set(live.turnId, { id: live.turnId, items: [], status: 'inProgress' });
+    const turn = turns.get(live.turnId);
+    turn.items = [...turn.items.filter((item) => item.id !== live.item.id), live.item];
+  }
+  let count = 0;
+  for (const turn of turns.values()) {
+    const ordered = turn.items.slice().sort((left, right) => {
+      if (left.type === 'userMessage' && right.type !== 'userMessage') return -1;
+      if (right.type === 'userMessage' && left.type !== 'userMessage') return 1;
+      return 0;
+    });
+    for (const item of ordered) {
+      const rendered = renderItem(item);
+      if (rendered) {
+        if (expanded.has(item.id)) rendered.element.open = true;
+        elements.messages.append(rendered.element);
+        if (item.id) renderedNodes.set(item.id, rendered.record);
+        count++;
+      }
+    }
+    if (turn.error || turn.status === 'failed' || turn.status === 'interrupted') {
+      elements.messages.append(node('p', 'turn-state', turn.error?.message || (turn.status === 'interrupted' ? '任务已停止' : '任务失败')));
+    }
+  }
+  elements.welcome.hidden = count > 0;
+  elements.older.hidden = !history.nextCursor;
+  if (nearBottom) elements.conversation.scrollTop = elements.conversation.scrollHeight;
+}
+
+function flushLivePatches() {
+  scheduledPatch = false;
+  if (scheduledRender) { pendingLivePatches.clear(); return; }
+  if (!state.thread || renderedThreadId !== state.thread.id) {
+    pendingLivePatches.clear();
+    scheduleMessages();
+    return;
+  }
+  const history = historyFor(state.thread.id);
+  const nearBottom = elements.conversation.scrollHeight - elements.conversation.scrollTop - elements.conversation.clientHeight < 100;
+  let needsFull = false;
+  for (const itemId of pendingLivePatches) {
+    const live = history.liveItems.get(itemId);
+    if (!live) continue;
+    const record = renderedNodes.get(itemId);
+    if (!patchRenderedItem(record, live.item, itemText)) {
+      needsFull = true;
+      break;
+    }
+  }
+  pendingLivePatches.clear();
+  if (needsFull) {
+    renderMessages();
+    return;
+  }
+  if (nearBottom) elements.conversation.scrollTop = elements.conversation.scrollHeight;
+}
+
+function scheduleLivePatch(itemId) {
+  if (scheduledRender) return;
+  if (!state.thread || renderedThreadId !== state.thread.id || !renderedNodes.has(itemId)) {
+    scheduleMessages();
+    return;
+  }
+  pendingLivePatches.add(itemId);
+  if (scheduledPatch) return;
+  scheduledPatch = true;
+  requestAnimationFrame(flushLivePatches);
+}
+
+function scheduleMessages() {
+  if (scheduledRender) return;
+  scheduledRender = true;
+  requestAnimationFrame(() => { scheduledRender = false; renderMessages(); });
+}
+
+function renderAttachments() {
+  elements.attachments.replaceChildren();
+  for (const record of currentDraft().attachments) {
+    const chip = node('div', 'attachment');
+    chip.append(node('span', '', `▧ ${record.name}`));
+    const remove = node('button', '', '×');
+    remove.type = 'button'; remove.setAttribute('aria-label', `移除 ${record.name}`);
+    remove.disabled = state.sending;
+    remove.addEventListener('click', () => {
+      currentDraft().attachments = currentDraft().attachments.filter((item) => item.id !== record.id);
+      void api['remove-attachment']({ id: record.id }).catch(showError);
+      renderAttachments();
+    });
+    chip.append(remove); elements.attachments.append(chip);
+  }
+}
+
+async function addImages(files) {
+  if (state.importing || state.sending || state.processingAudio || state.recording) return;
+  const draft = currentDraft();
+  if (draft.attachments.length + files.length > 8) throw new Error('每条消息最多添加 8 张图片');
+  state.importing = true; setControls(); renderThreads();
+  try {
+    for (const file of files) {
+      if (!file.type.startsWith('image/') || !file.size || file.size > 20 * 1024 * 1024) throw new Error('请添加 20 MB 以内的图片');
+      const imported = await api['import-attachment']({ name: file.name || 'pasted-image.png', bytes: new Uint8Array(await file.arrayBuffer()) });
+      draft.attachments.push(imported);
+    }
+  } finally { renderAttachments(); state.importing = false; setControls(); renderThreads(); }
+}
+
+async function sendMessage(event) {
+  event.preventDefault();
+  if (elements.send.disabled) return;
+  if (state.backend.ready === false) { showError(new Error('请先在“API 与设置”中保存 API Key 和模型')); return; }
+  saveDraft();
+  let draft = currentDraft();
+  if (!draft.text.trim() && !draft.attachments.length) { elements.draft.focus(); return; }
+  const submitted = { text: draft.text, attachments: [...draft.attachments], model: draft.model };
+  state.sending = true; setControls(); renderThreads(); renderAttachments(); clearError();
+  try {
+    if (!state.thread) {
+      const oldKey = draftKey();
+      const thread = await api.create({ projectId: state.projectId, cwd: state.cwd || state.defaultCwd, model: submitted.model });
+      state.thread = thread;
+      state.drafts.delete(oldKey);
+      state.drafts.set(thread.id, draft);
+      state.threads = [thread, ...state.threads];
+      await api.select({ threadId: thread.id });
+      renderHeading(); renderThreads();
+    }
+    const threadId = state.thread.id;
+    const result = await api.send({ threadId, text: submitted.text, attachmentIds: submitted.attachments.map((record) => record.id), model: submitted.model, clientMessageId: crypto.randomUUID() });
+    const existingTurn = historyFor(threadId).turns.get(result.turn.id);
+    if (result.turn.status === 'inProgress' && (!existingTurn || existingTurn.status === 'inProgress')) state.active.set(threadId, result.turn.id);
+    const history = historyFor(threadId);
+    if (!history.turns.has(result.turn.id)) history.turns.set(result.turn.id, result.turn);
+    if (draft.text === submitted.text) { draft.text = ''; elements.draft.value = ''; }
+    draft.attachments = draft.attachments.filter((record) => !submitted.attachments.some((sent) => sent.id === record.id));
+    if (!state.thread.preview) state.thread.preview = submitted.text.trim() || '图片对话';
+    renderHeading();
+    renderAttachments(); renderMessages();
+    elements.conversation.scrollTop = elements.conversation.scrollHeight;
+  } catch (error) {
+    const uncertainThread = error.threadId || state.thread?.id;
+    if (
+      uncertainThread
+      && (error.uncertain || UNCERTAIN_ERROR_CODES.has(error.code) || !state.connected)
+    ) {
+      state.uncertain.add(uncertainThread);
+    }
+    showError(error);
+  } finally {
+    state.sending = false;
+    setControls(); renderThreads(); renderAttachments();
+    elements.draft.focus();
+  }
+}
+
+function renderRequests() {
+  const draftAnswers = new Map([...elements.requests.querySelectorAll('form')].map((form) => [form.dataset.requestId, [...new FormData(form)]]));
+  elements.requests.replaceChildren(); elements['pending-links'].replaceChildren();
+  let visible = 0;
+  for (const request of state.requests.values()) {
+    if (request.params.threadId !== state.thread?.id) {
+      const pending = node('button', '', '有聊天等待你确认 →');
+      pending.addEventListener('click', async () => {
+        try {
+          const result = await api.read({ threadId: request.params.threadId });
+          await openThread(result.thread);
+        } catch (error) { showError(error); }
+      });
+      elements['pending-links'].append(pending);
+      continue;
+    }
+    visible++;
+    const card = node('form', 'request-card');
+    card.dataset.requestId = request.id;
+    const errorLabel = node('p', 'request-error'); errorLabel.setAttribute('role', 'alert');
+    const submitAnswer = async (payload) => {
+      const buttons = [...card.querySelectorAll('button')];
+      buttons.forEach((button) => { button.disabled = true; });
+      try {
+        await api.answer({ id: request.id, ...payload });
+        state.requests.delete(request.id); renderRequests();
+      } catch (error) { errorLabel.textContent = error.message; buttons.forEach((button) => { button.disabled = false; }); }
+    };
+    if (request.method === 'item/tool/requestUserInput') {
+      card.append(node('strong', '', '需要你的回答'));
+      for (const question of request.params.questions) {
+        const field = node('fieldset');
+        field.append(node('legend', '', question.question));
+        for (const option of question.options ?? []) {
+          const label = node('label'); const radio = node('input');
+          radio.type = 'radio'; radio.name = question.id; radio.value = option.label;
+          label.append(radio, document.createTextNode(` ${option.label}`));
+          if (option.description) label.append(node('small', '', option.description));
+          field.append(label);
+        }
+        const custom = node('input'); custom.type = question.isSecret ? 'password' : 'text';
+        custom.name = `${question.id}:custom`; custom.placeholder = '输入你的回答';
+        custom.setAttribute('aria-label', question.question);
+        field.append(custom); card.append(field);
+      }
+      const submit = node('button', 'primary', '提交回答'); submit.type = 'submit'; card.append(submit);
+      card.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const data = new FormData(card); const answers = Object.create(null);
+        for (const question of request.params.questions) {
+          const value = String(data.get(`${question.id}:custom`) || data.get(question.id) || '').trim();
+          if (!value) { errorLabel.textContent = '请回答全部问题'; return; }
+          answers[question.id] = [value];
+        }
+        void submitAnswer({ answers });
+      });
+    } else {
+      card.append(node('strong', '', request.method.includes('fileChange') ? '允许这次文件变更？' : '允许执行这次命令？'));
+      const params = request.params;
+      card.append(node('pre', '', [params.command, params.cwd, params.reason, params.grantRoot,
+        params.additionalPermissions ? JSON.stringify(params.additionalPermissions, null, 2) : null].filter(Boolean).join('\n')));
+      const actions = node('div', 'request-actions');
+      const available = params.availableDecisions ?? ['accept', 'decline', 'cancel'];
+      for (const [decision, label] of [['accept', '允许本次'], ['decline', '拒绝'], ['cancel', '取消任务']]) {
+        if (!available.includes(decision)) continue;
+        const button = node('button', decision === 'accept' ? 'primary' : '', label); button.type = 'button';
+        button.addEventListener('click', () => { void submitAnswer({ decision }); }); actions.append(button);
+      }
+      card.append(actions);
+    }
+    for (const [name, value] of draftAnswers.get(request.id) ?? []) {
+      for (const input of card.querySelectorAll('input')) if (input.name === name) {
+        if (input.type === 'radio') input.checked = input.value === value;
+        else input.value = value;
+      }
+    }
+    card.append(errorLabel); elements.requests.append(card);
+  }
+  elements.requests.hidden = visible === 0;
+}
+
+function receive(message) {
+  const { method, params = {} } = message;
+  if (method === 'ui/hidden') { if (state.recording?.state === 'recording') state.recording.stop(); return; }
+  if (method === 'connection/lost') {
+    state.backend.connected = false;
+    for (const threadId of state.active.keys()) state.uncertain.add(threadId);
+    state.active.clear(); state.requests.clear(); renderRequests();
+    elements.connection.textContent = '连接已断开'; elements.connection.className = '';
+    showError(new Error('会话连接已断开，草稿和图片已保留。重新连接后先核实聊天记录。'));
+    setControls(); return;
+  }
+  if (method === 'client/request') { state.requests.set(params.id, params); renderRequests(); return; }
+  if (method === 'serverRequest/resolved') { state.requests.delete(String(params.requestId)); renderRequests(); return; }
+  if (!params.threadId) return;
+  const history = historyFor(params.threadId);
+  if (method === 'turn/started') {
+    state.active.set(params.threadId, params.turn.id);
+    history.turns.set(params.turn.id, params.turn);
+  }
+  if (method === 'turn/completed') {
+    state.active.delete(params.threadId);
+    const previous = history.turns.get(params.turn.id);
+    const incoming = Array.isArray(params.turn.items) ? params.turn.items : [];
+    history.turns.set(params.turn.id, { ...params.turn, items: incoming.length ? incoming : previous?.items ?? [] });
+    for (const [itemId, live] of history.liveItems) {
+      if (live.turnId === params.turn.id) history.liveItems.delete(itemId);
+    }
+    for (const [key, request] of state.requests) if (request.params.threadId === params.threadId && request.params.turnId === params.turn.id) state.requests.delete(key);
+    renderRequests();
+  }
+  if (method === 'item/started') history.liveItems.set(params.item.id, { turnId: params.turnId, item: params.item });
+  if (method === 'item/completed') {
+    const turn = history.turns.get(params.turnId) ?? { id: params.turnId, status: 'inProgress', items: [] };
+    turn.items = [...turn.items.filter((item) => item.id !== params.item.id), params.item];
+    history.turns.set(params.turnId, turn);
+    history.liveItems.delete(params.item.id);
+  }
+  if (method === 'item/agentMessage/delta') {
+    const live = history.liveItems.get(params.itemId) ?? { turnId: params.turnId, item: { id: params.itemId, type: 'agentMessage', text: '' } };
+    live.item.text += params.delta;
+    history.liveItems.set(params.itemId, live);
+  }
+  if (method === 'item/commandExecution/outputDelta') {
+    const live = history.liveItems.get(params.itemId);
+    if (live) live.item.aggregatedOutput = (live.item.aggregatedOutput ?? '') + params.delta;
+  }
+  if (method === 'error' && params.threadId === state.thread?.id) showError(new Error(params.error?.message ?? '会话请求失败'));
+  if (method === 'thread/name/updated') {
+    const thread = state.threads.find((entry) => entry.id === params.threadId);
+    if (thread) thread.name = params.threadName;
+    if (state.thread?.id === params.threadId) { state.thread.name = params.threadName; renderHeading(); }
+  }
+  if (params.threadId === state.thread?.id) {
+    if (method === 'item/agentMessage/delta' || method === 'item/commandExecution/outputDelta') {
+      scheduleLivePatch(params.itemId);
+    } else {
+      scheduleMessages();
+    }
+  }
+  if (['turn/started', 'turn/completed', 'thread/name/updated'].includes(method)) { setControls(); renderThreads(); }
+}
+
+async function processAudio(file) {
+  if (state.processingAudio || state.sending || state.importing || state.recording) return;
+  state.processingAudio = true; setControls(); renderThreads(); clearError();
+  const target = currentDraft();
+  let attachment;
+  try {
+    const bytes = await audioFileToWav(file);
+    attachment = await api['import-attachment']({ name: 'voice.wav', bytes, kind: 'audio' });
+    const result = await api.transcribe({ id: attachment.id });
+    const prefix = elements.draft.value.trim() ? '\n' : '';
+    target.text = `${elements.draft.value}${prefix}${result.text}`;
+    elements.draft.value = target.text;
+    elements.draft.focus();
+  } catch (error) { showError(error); }
+  finally {
+    if (attachment) void api['remove-attachment']({ id: attachment.id }).catch(() => {});
+    state.processingAudio = false; setControls(); renderThreads();
+    if (elements.error.hidden) elements.activity.textContent = '语音已转写，请检查文字后发送';
+  }
+}
+
+async function toggleRecording() {
+  if (state.recording) { state.recording.stop(); return; }
+  if (state.recordStarting) return;
+  state.recordStarting = true; setControls(); renderThreads(); clearError();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    if (document.hidden) { stream.getTracks().forEach((track) => track.stop()); return; }
+    const recorder = new MediaRecorder(stream);
+    const chunks = [];
+    recorder.addEventListener('dataavailable', (event) => { if (event.data.size) chunks.push(event.data); });
+    const timer = setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, 119000);
+    recorder.addEventListener('stop', () => {
+      clearTimeout(timer); stream.getTracks().forEach((track) => track.stop());
+      state.recording = null; setControls(); renderThreads();
+      if (chunks.length) void processAudio(new File(chunks, 'recording.webm', { type: recorder.mimeType }));
+    });
+    recorder.addEventListener('error', () => {
+      clearTimeout(timer); stream.getTracks().forEach((track) => track.stop());
+      state.recording = null; showError(new Error('录音失败，请检查麦克风后重试')); setControls(); renderThreads();
+    });
+    recorder.start(); state.recording = recorder;
+  } catch (error) {
+    stream?.getTracks().forEach((track) => track.stop());
+    showError(new Error(error.name === 'NotAllowedError' ? '麦克风权限被拒绝，请在 Windows 隐私设置中允许桌面应用访问麦克风' : error.message));
+  } finally { state.recordStarting = false; setControls(); renderThreads(); }
+}
+
+function apiPreset(id) {
+  return state.apiPresets.find((preset) => preset.id === id) ?? null;
+}
+
+function showApiStatus(message, tone = '') {
+  elements['api-status'].textContent = message;
+  elements['api-status'].className = `muted${tone ? ` ${tone}` : ''}`;
+}
+
+function renderApiSettings(api) {
+  state.api = api;
+  state.apiPresets = Array.isArray(api?.presets) ? api.presets : state.apiPresets;
+  elements['api-preset'].replaceChildren();
+  for (const preset of state.apiPresets) elements['api-preset'].add(new Option(preset.label, preset.id));
+  if (api?.preset) elements['api-preset'].value = api.preset;
+  elements['api-base'].value = api?.baseUrl ?? '';
+  elements['api-model'].value = api?.model ?? '';
+  elements['api-key'].value = '';
+  elements['api-key'].placeholder = api?.hasApiKey ? '已保存，留空不修改' : '输入 API Key';
+  const preset = apiPreset(elements['api-preset'].value) ?? state.apiPresets[0];
+  elements['api-models'].replaceChildren();
+  for (const model of preset?.models ?? []) elements['api-models'].append(new Option(model, model));
+  showApiStatus(api?.hasApiKey ? `已保存 ${api.model} 的 Key；发送时才会联网。` : '尚未保存 API Key；对话历史仍会保存在本机。', api?.hasApiKey ? 'ok' : '');
+}
+
+async function bootstrap() {
+  const version = ++state.bootVersion;
+  elements.reconnect.disabled = true; clearError();
+  elements.connection.textContent = '准备中…';
+  try {
+    const result = await api.bootstrap();
+    if (version !== state.bootVersion) return;
+    state.connected = true; state.projects = result.projects; state.models = result.models;
+    state.backend = result.backend;
+    state.defaultCwd = result.defaultCwd; state.active = new Map(Object.entries(result.active));
+    state.uncertain = new Set(result.uncertain);
+    state.requests = new Map(result.requests.map((request) => [request.id, request]));
+    if (!state.projectId && !state.cwd && result.workspace) { state.projectId = result.workspace.id; state.cwd = result.workspace.roots[0].path; }
+    elements.project.replaceChildren(new Option('选择项目文件夹', ''));
+    for (const project of state.projects) elements.project.add(new Option(project.name, project.id));
+    elements.project.value = state.projectId;
+    const previousModel = elements.model.value;
+    elements.model.replaceChildren(new Option('沿用 API 设置', ''));
+    for (const model of state.models.filter((entry) => !entry.hidden)) elements.model.add(new Option(model.displayName, model.model));
+    elements.model.value = previousModel;
+    renderApiSettings(result.api);
+    elements.pin.checked = result.pinned; elements.startup.checked = result.startup;
+    elements.connection.textContent = state.backend.label; elements.connection.className = state.backend.connected ? 'online' : '';
+    if (typeof result.petScale === 'number') elements['pet-scale'].textContent = `${Math.round(result.petScale * 100)}%`;
+    restoreDraft();
+    setControls(); renderHeading(); renderRequests();
+    await loadThreads();
+    if (state.thread && state.backend.connected) await openThread(state.thread, true);
+  } catch (error) {
+    if (version === state.bootVersion) {
+      state.connected = false; elements.connection.textContent = '连接失败'; elements.connection.className = '';
+      showError(error); setControls();
+    }
+  } finally { if (version === state.bootVersion) elements.reconnect.disabled = false; }
+}
+
+elements.composer.addEventListener('submit', (event) => { void sendMessage(event); });
+elements.draft.addEventListener('input', saveDraft);
+elements.model.addEventListener('change', saveDraft);
+elements.draft.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault(); if (!elements.send.disabled) elements.composer.requestSubmit();
+  }
+});
+elements['new-chat'].addEventListener('click', () => {
+  clearError();
+  void newChat().then(() => setDrawer(false, 'draft'));
+});
+elements.project.addEventListener('change', async () => {
+  state.threads = []; state.threadCursor = null;
+  const project = state.projects.find((item) => item.id === elements.project.value);
+  await newChat({ projectId: elements.project.value, cwd: project?.roots?.[0]?.path ?? state.defaultCwd }); await loadThreads();
+});
+elements.search.addEventListener('input', () => {
+  ++state.listVersion;
+  clearTimeout(state.searchTimer);
+  state.searchTimer = setTimeout(() => { void loadThreads(); }, 250);
+});
+elements['more-threads'].addEventListener('click', () => { void loadThreads(true); });
+elements.reconnect.addEventListener('click', () => { if (!state.sending && !state.processingAudio && !state.recording) void bootstrap(); });
+elements.folder.addEventListener('click', async () => {
+  try {
+    const folder = await api['choose-folder']();
+    if (folder) await useWorkspace(folder);
+  } catch (error) { showError(error); }
+});
+elements.images.addEventListener('click', async () => {
+  if (state.importing) return;
+  const target = currentDraft();
+  state.importing = true; setControls(); renderThreads();
+  try {
+    const records = await api['choose-images']();
+    if (target.attachments.length + records.length > 8) {
+      for (const record of records) await api['remove-attachment']({ id: record.id });
+      throw new Error('每条消息最多 8 张图片');
+    }
+    target.attachments.push(...records); renderAttachments();
+  } catch (error) { showError(error); }
+  finally { state.importing = false; setControls(); renderThreads(); }
+});
+elements.draft.addEventListener('paste', (event) => {
+  const images = [...event.clipboardData.files].filter((file) => file.type.startsWith('image/'));
+  if (images.length) { event.preventDefault(); void addImages(images).catch(showError); }
+});
+document.addEventListener('dragover', (event) => { event.preventDefault(); if (state.connected) document.body.classList.add('drag-over'); });
+document.addEventListener('dragleave', (event) => { if (!event.relatedTarget) document.body.classList.remove('drag-over'); });
+document.addEventListener('drop', (event) => {
+  event.preventDefault(); document.body.classList.remove('drag-over');
+  if (!state.connected || state.sending) return;
+  const files = [...event.dataTransfer.files];
+  if (files.every((file) => file.type.startsWith('image/'))) void addImages(files).catch(showError);
+  else if (files.length === 1 && files[0].type.startsWith('audio/')) void processAudio(files[0]);
+  else showError(new Error('请拖入图片，或单个语音文件'));
+});
+elements['audio-file'].addEventListener('click', () => elements['audio-picker'].click());
+elements['audio-picker'].addEventListener('change', () => {
+  const file = elements['audio-picker'].files[0]; elements['audio-picker'].value = '';
+  if (file) void processAudio(file);
+});
+elements.record.addEventListener('click', () => { void toggleRecording(); });
+elements.stop.addEventListener('click', async () => {
+  const threadId = state.thread?.id; if (!threadId) return;
+  elements.stop.disabled = true;
+  try { await api.interrupt({ threadId }); }
+  catch (error) { showError(error); }
+  finally { elements.stop.disabled = false; }
+});
+elements.older.addEventListener('click', async () => {
+  const threadId = state.thread?.id; if (!threadId) return;
+  const version = state.readVersion;
+  const history = historyFor(threadId);
+  elements.older.disabled = true;
+  try {
+    const result = await api.read({ threadId, cursor: history.nextCursor });
+    if (state.readVersion !== version) return;
+    history.turns = new Map([...result.data.slice().reverse().map((turn) => [turn.id, turn]), ...history.turns]);
+    history.nextCursor = result.nextCursor; renderMessages();
+  } catch (error) { if (state.readVersion === version) showError(error); }
+  finally { if (state.readVersion === version) elements.older.disabled = false; }
+});
+for (const [id, name] of [['pin', 'pinned'], ['startup', 'startup']]) elements[id].addEventListener('change', async () => {
+  const previous = !elements[id].checked; elements[id].disabled = true;
+  try { const result = await api.settings({ [name]: elements[id].checked }); elements[id].checked = result[name]; }
+  catch (error) { elements[id].checked = previous; showError(error); }
+  finally { elements[id].disabled = false; }
+});
+function setDrawer(open, focusTarget = open ? 'search' : 'toggle') {
+  elements.browser.hidden = !open;
+  elements['browse-toggle'].setAttribute('aria-expanded', String(open));
+  for (const element of [
+    elements.conversation,
+    elements.requests,
+    elements.composer,
+    document.querySelector('.toolbar'),
+    document.querySelector('.project-bar'),
+  ]) {
+    if (!element) continue;
+    element.inert = open;
+  }
+  if (open) elements['workspace-search'].focus();
+  else if (focusTarget === 'draft') elements.draft.focus();
+  else elements['browse-toggle'].focus();
+}
+
+async function useWorkspace(directory) {
+  if (state.sending || state.importing || state.processingAudio || state.recording) return;
+  state.importing = true; setControls(); renderThreads();
+  try {
+    const item = await api['use-workspace']({ path: directory });
+    state.projects = [item, ...state.projects.filter((entry) => entry.id !== item.id)];
+    elements.project.replaceChildren(new Option('选择项目文件夹', ''));
+    for (const project of state.projects) elements.project.add(new Option(project.name, project.id));
+    elements.project.value = item.id;
+    state.importing = false;
+    await newChat({ projectId: item.id, cwd: item.roots[0].path });
+    state.threads = []; state.threadCursor = null;
+    await loadThreads(); setDrawer(false, 'draft');
+  } catch (error) { showError(error); }
+  finally { state.importing = false; setControls(); renderThreads(); }
+}
+
+elements['browse-toggle'].addEventListener('click', () => setDrawer(elements.browser.hidden));
+elements['browse-close'].addEventListener('click', () => setDrawer(false));
+elements.close.addEventListener('click', () => { saveDraft(); void api.hide().catch(showError); });
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Tab' && !elements.browser.hidden) {
+    const focusable = [...elements.browser.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary',
+    )].filter((element) => element.getClientRects().length > 0);
+    if (!focusable.length) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (event.shiftKey && (document.activeElement === first || !elements.browser.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+  if (event.key === 'Escape') {
+    if (!elements.browser.hidden) setDrawer(false);
+    else { saveDraft(); void api.hide().catch(showError); }
+  }
+});
+let workspaceSearchTimer;
+elements['workspace-search'].addEventListener('input', () => {
+  const version = ++state.workspaceSearchVersion;
+  clearTimeout(workspaceSearchTimer);
+  workspaceSearchTimer = setTimeout(async () => {
+    elements['workspace-results'].replaceChildren(node('p', 'muted', '查找中…'));
+    try {
+      const results = await api['search-workspaces']({ query: elements['workspace-search'].value });
+      if (version !== state.workspaceSearchVersion) return;
+      elements['workspace-results'].replaceChildren();
+      if (!results.length) elements['workspace-results'].append(node('p', 'muted', '附近未找到，可点“浏览”选择其他文件夹。'));
+      for (const item of results) {
+        const button = node('button', 'workspace-result', item.name);
+        button.append(node('small', '', item.roots[0].path));
+        button.addEventListener('click', () => { void useWorkspace(item.roots[0].path); });
+        elements['workspace-results'].append(button);
+      }
+    } catch (error) { if (version === state.workspaceSearchVersion) { elements['workspace-results'].replaceChildren(); showError(error); } }
+  }, 180);
+});
+elements['api-preset'].addEventListener('change', () => {
+  const preset = apiPreset(elements['api-preset'].value);
+  if (!preset) return;
+  elements['api-base'].value = preset.baseUrl ?? '';
+  elements['api-model'].value = preset.defaultModel ?? '';
+  elements['api-models'].replaceChildren();
+  for (const model of preset.models ?? []) elements['api-models'].append(new Option(model, model));
+  showApiStatus(`已选择 ${preset.label}，点“保存”后生效。`);
+});
+function apiFormPayload() {
+  const preset = apiPreset(elements['api-preset'].value);
+  if (!preset) throw new Error('请选择服务商');
+  const payload = {
+    preset: preset.id,
+    protocol: preset.protocol,
+    baseUrl: elements['api-base'].value.trim(),
+    model: elements['api-model'].value.trim(),
+  };
+  const apiKey = elements['api-key'].value.trim();
+  if (apiKey) payload.apiKey = apiKey;
+  return payload;
+}
+elements['api-save'].addEventListener('click', async () => {
+  if (state.apiBusy || state.sending || state.recording || state.processingAudio || state.importing) return;
+  state.apiBusy = true; elements['api-save'].disabled = true; elements['api-test'].disabled = true;
+  try {
+    const payload = apiFormPayload();
+    const result = await api['api-settings'](payload);
+    state.backend = result.backend;
+    renderApiSettings(result.api);
+    state.models = result.models;
+    const previousModel = elements.model.value;
+    elements.model.replaceChildren(new Option('沿用 API 设置', ''));
+    for (const model of state.models.filter((entry) => !entry.hidden)) elements.model.add(new Option(model.displayName, model.model));
+    elements.model.value = previousModel;
+    elements.connection.textContent = state.backend.label;
+    elements.connection.className = state.backend.connected ? 'online' : '';
+    setControls();
+    showApiStatus(result.backend.ready ? `已保存，可发送。当前模型：${result.api.model}` : '已保存，但尚未填写 API Key。', result.backend.ready ? 'ok' : 'bad');
+  } catch (error) { showApiStatus(error.message, 'bad'); showError(error); }
+  finally { state.apiBusy = false; elements['api-save'].disabled = false; elements['api-test'].disabled = false; }
+});
+elements['api-test'].addEventListener('click', async () => {
+  if (state.apiBusy || state.sending) return;
+  state.apiBusy = true; elements['api-save'].disabled = true; elements['api-test'].disabled = true;
+  showApiStatus('正在用当前表单检查 API 连接…');
+  try {
+    const result = await api['api-test'](apiFormPayload());
+    showApiStatus(result.message ?? (result.ok ? '连接可用' : '连接失败'), result.ok ? 'ok' : 'bad');
+  } catch (error) { showApiStatus(error.message, 'bad'); showError(error); }
+  finally { state.apiBusy = false; elements['api-save'].disabled = false; elements['api-test'].disabled = false; }
+});
+elements['memory-clear'].addEventListener('click', async () => {
+  if (state.sending || state.recording || state.processingAudio || state.importing) return;
+  if (!window.confirm('清空本机保存的全部对话记忆？已发送图片的本地原文件会在发送成功后释放；未发送附件由退出清理处理。')) return;
+  try {
+    await api['memory-clear']();
+    state.threads = []; state.thread = null; state.threadCursor = null;
+    state.histories.clear(); state.active.clear(); state.uncertain.clear(); state.requests.clear();
+    await api.select({ threadId: null });
+    await newChat(); await loadThreads();
+    showApiStatus('本地对话记忆已清空。', 'ok');
+  } catch (error) { showError(error); }
+});
+for (const [id, value] of [['pet-smaller', { delta: -0.1 }], ['pet-larger', { delta: 0.1 }], ['pet-scale', { scale: 0.7 }]]) elements[id].addEventListener('click', async () => {
+  try { await window.pet.setScale(value); } catch (error) { showError(error); }
+});
+window.pet.onScale((scale) => { elements['pet-scale'].textContent = `${Math.round(scale * 100)}%`; });
+api.onEvent(receive);
+void bootstrap();

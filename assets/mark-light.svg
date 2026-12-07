@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="zenbot-light-title zenbot-light-desc">
+  <title id="zenbot-light-title">Zenbot</title>
+  <desc id="zenbot-light-desc">Zenbot light theme monogram with deep crimson chamfered frame and grid</desc>
+  <defs>
+    <linearGradient id="bg-light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fbf8f3"/>
+      <stop offset="100%" stop-color="#f4eee7"/>
+    </linearGradient>
+    <linearGradient id="accent-light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#d62839"/>
+      <stop offset="100%" stop-color="#9e1926"/>
+    </linearGradient>
+    <pattern id="grid-light" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M 16 0 L 0 0 0 16" fill="none" stroke="#b81d2c" stroke-opacity="0.1" stroke-width="1"/>
+    </pattern>
+    <clipPath id="chamfer-light">
+      <polygon points="18,6 110,6 122,18 122,110 110,122 18,122 6,110 6,18"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#chamfer-light)">
+    <rect x="6" y="6" width="116" height="116" fill="url(#bg-light)"/>
+    <rect x="6" y="6" width="116" height="116" fill="url(#grid-light)"/>
+  </g>
+
+  <polygon points="18,6 110,6 122,18 122,110 110,122 18,122 6,110 6,18" fill="none" stroke="#b81d2c" stroke-opacity="0.55" stroke-width="2"/>
+  <path d="M 12 24 L 12 16 L 16 12 L 24 12 M 104 12 L 112 12 L 116 16 L 116 24 M 116 104 L 116 112 L 112 116 L 104 116 M 24 116 L 16 116 L 12 112 L 12 104" fill="none" stroke="#9e1926" stroke-width="2" stroke-linecap="square"/>
+
+  <path d="M 36 38 H 92 V 49 L 54 80 H 92 V 92 H 36 V 81 L 74 50 H 36 Z" fill="url(#accent-light)"/>
+  <rect x="36" y="28" width="8" height="4" fill="#d62839"/>
+  <rect x="48" y="28" width="4" height="4" fill="#b81d2c" fill-opacity="0.6"/>
+  <rect x="84" y="96" width="8" height="4" fill="#d62839"/>
+</svg>

@@ -22,11 +22,34 @@ contextBridge.exposeInMainWorld('pet', {
   setHit(hit) {
     ipcRenderer.send('pet:hit', Boolean(hit));
   },
+  onHitReset(callback) {
+    const listener = () => callback();
+    ipcRenderer.on('pet:hit-reset', listener);
+    return () => ipcRenderer.removeListener('pet:hit-reset', listener);
+  },
   input(event) {
     ipcRenderer.send('pet:input', event);
   },
   menu() {
     ipcRenderer.send('pet:menu');
+  },
+  openChat() { ipcRenderer.send('pet:open-chat'); },
+  setScale(value) { return ipcRenderer.invoke('pet:set-scale', value); },
+  anchor(value) { ipcRenderer.send('pet:anchor', value); },
+  onScale(callback) {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('pet:scale', listener);
+    return () => ipcRenderer.removeListener('pet:scale', listener);
+  },
+  onDisplays(callback) {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('pet:displays', listener);
+    return () => ipcRenderer.removeListener('pet:displays', listener);
+  },
+  onPanel(callback) {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('pet:panel', listener);
+    return () => ipcRenderer.removeListener('pet:panel', listener);
   },
   quit() {
     ipcRenderer.send('pet:quit');
@@ -38,4 +61,18 @@ contextBridge.exposeInMainWorld('pet', {
     return ipcRenderer.invoke('pet:save-calibration', calibration);
   },
 });
+
+const companionMethods = [
+  'bootstrap', 'threads', 'read', 'select', 'create', 'send', 'interrupt', 'answer',
+  'choose-folder', 'choose-images', 'import-attachment', 'remove-attachment', 'transcribe', 'settings',
+  'connect', 'disconnect', 'search-workspaces', 'use-workspace', 'hide',
+  'api-settings', 'api-test', 'memory-clear',
+];
+const companionApi = Object.fromEntries(companionMethods.map((method) => [method, (payload) => ipcRenderer.invoke(`companion:${method}`, payload)]));
+companionApi.onEvent = (callback) => {
+  const listener = (_event, message) => callback(message);
+  ipcRenderer.on('companion:event', listener);
+  return () => ipcRenderer.removeListener('companion:event', listener);
+};
+contextBridge.exposeInMainWorld('companion', companionApi);
 

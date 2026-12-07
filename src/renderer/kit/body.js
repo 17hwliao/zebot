@@ -85,8 +85,8 @@ export const FACES = {
 /** The faces a word can ask for, and the motions the kit does by name. */
 export const KIT_EXPRESSIONS = ['neutral', 'happy', 'wink', 'love', 'shy', 'surprised', 'angry', 'sad', 'sleepy', 'thinking',
   'smug', 'pout', 'worried', 'determined', 'flustered', 'scared', 'excited', 'cry', 'confused'];
-export const KIT_MOTIONS = ['stand', 'jump', 'hop', 'look', 'turn', 'nod', 'shake', 'spin', 'sit', 'sleep', 'dizzy', 'walk', 'run',
-  'wave', 'bow', 'shiver', 'flap', 'dance'];
+export const KIT_MOTIONS = ['stand', 'jump', 'hop', 'look', 'turn', 'nod', 'shake', 'spin', 'sit', 'walk', 'run',
+  'wave', 'bow', 'shiver', 'flap'];
 /** The tone each face plays as it comes on (the host's synthesized sounds, web/sound.js), filed as a face sound. */
 const FACE_TONES = {
   happy: 'happy', wink: 'wink', love: 'love', surprised: 'surprised', angry: 'angry', sad: 'sad', shy: 'shy', sleepy: 'yawn',
@@ -178,6 +178,11 @@ export function createPet(els, opts) {
   const minY = () => Math.min(floorY, 250 * S + 8);
   /** Where the feet rest: the floor, or a free body's own ground line. */
   const groundY = () => (freeGround ? pet.gy : floorY);
+  const floorAtX = (x = pet.x, y = pet.fy) => {
+    if (typeof opts.floorAt !== 'function') return floorY;
+    const value = opts.floorAt(x, y);
+    return Number.isFinite(value) ? value : floorY;
+  };
   /** Detail for a walk's events: a free body says how far down it stands. */
   const at = () => ({ x: Math.round(pet.x), ...(freeGround ? { y: Math.round(pet.gy) } : {}) });
   const faceDef = n => FACES[n] ?? FACES[words[n]?.expression?.like] ?? FACES.neutral;
@@ -185,6 +190,7 @@ export function createPet(els, opts) {
   function resize() {
     const b = opts.bounds();
     W = b.W; H = b.H; floorY = b.floorY; S = b.S;
+    floorY = floorAtX(pet.x, pet.placed ? pet.fy : undefined);
     if (!pet.placed && W > 0) {
       pet.x = opts.startX != null ? opts.startX : W * .7; pet.placed = true;
       pet.gy = freeGround && opts.startY != null ? opts.startY : floorY;
@@ -259,13 +265,10 @@ export function createPet(els, opts) {
       case 'shake': pulse('shake', .7); play('shake', 'move'); break;
       case 'spin': if (!seated) setMode('idle'); pulse('spin', .6); play('spin', 'move'); break;
       case 'sit': setMode('sit', { dur: 1e9, willSleep: false }); break;
-      case 'sleep': setMode('sleep', { dur: 1e9 }); break;
-      case 'dizzy': setMode('dizzy'); break;
       case 'wave': pulse('wave', 1.6); holdFace('happy', 1.8); break;
       case 'bow': if (!seated) setMode('idle'); pulse('bow', 1.6); holdFace('bowing', 1.5); play('tick', 'move'); break;
       case 'shiver': pulse('shiver', 1.8); play('shiver', 'move'); break;
       case 'flap': setMode('crouch', { jumpV: 540, jumpVx: 0 }); pulse('flap', 1.4); holdFace('happy', 1.6); play('chirps', 'move'); break;
-      case 'dance': setMode('dance', { dur: 3.2 }); holdFace('happy', 3.4); play('dance', 'move'); break;
       default: {
         // a gesture of the pack's own, drawn by its figure from frame.gesture
         const m = words[a]?.motion;
@@ -283,7 +286,8 @@ export function createPet(els, opts) {
   function holdFace(n, seconds) { pet.expr = n; pet.exprUntil = T + seconds; pet.nextAt = Math.max(pet.nextAt, pet.exprUntil + .6); }
 
   function setExpr(n, seconds) {
-    if (n === 'sleep') { act('sleep'); return; }
+    if (n === 'sleep') n = 'sleepy';
+    if (n === 'dizzy') n = 'flustered';
     if (busy()) return;
     if (n === 'dragged') {
       pet.expr = null;
@@ -291,7 +295,6 @@ export function createPet(els, opts) {
       play('whoosh', 'move'); play('jump', 'move');
       setMode('air'); return;
     }
-    if (n === 'dizzy') { pet.expr = null; setMode('dizzy'); return; }
     if (pet.mode === 'look' || pet.mode === 'land') setMode('idle');
     const own = words[n]?.expression;
     pet.expr = n; pet.exprUntil = T + (seconds ?? own?.seconds ?? (n === 'sleepy' ? 4.4 : 3.2));
@@ -369,8 +372,7 @@ export function createPet(els, opts) {
     for (const o of opts2) { if ((r -= o[1]) < 0) { pick = o[0]; break; } }
     if (pick === 'look') { setMode('look'); pet.lastAct = 'look'; }
     else if (pick === 'expr') { setExpr(['happy', 'wink', 'love', 'sleepy', 'surprised', 'shy'][Math.floor(Math.random() * 6)]); pet.lastAct = 'expr'; }
-    // a sit she chose decides up front whether it ends in sleep, so she only gets drowsy when she will fall asleep
-    else if (pick === 'sit') { setMode('sit', { dur: rnd(6, 9), willSleep: Math.random() < .6 }); pet.lastAct = 'sit'; }
+    else if (pick === 'sit') { setMode('sit', { dur: rnd(6, 9), willSleep: false }); pet.lastAct = 'sit'; }
     else if (pick !== 'wait') act(pick);
     if (pet.mode === 'idle' && T >= pet.nextAt) pet.nextAt = T + rnd(2, 4);
   }
@@ -394,7 +396,15 @@ export function createPet(els, opts) {
     if (!(dt > 0 && dt < Infinity)) return;
     T += dt; pet.modeT += dt;
     A = anchors();
-    const m = pet.mode, mt = pet.modeT;
+    const m = pet.mode;
+    if (!freeGround) {
+      const groundX = m === 'drag' ? pointer.x : pet.x;
+      const groundY = m === 'drag' ? pointer.y : pet.fy;
+      floorY = floorAtX(groundX, groundY);
+      pet.gy = pet.targetY = floorY;
+      if (m !== 'air' && m !== 'drag') pet.fy = floorY;
+    }
+    const mt = pet.modeT;
     // an extent that follows the skin can widen the body where it stands; carried and flying bodies keep to the edges on their own
     if (m !== 'drag' && m !== 'air') { pet.x = clamp(pet.x, minX(), maxX()); pet.target = clamp(pet.target, minX(), maxX()); }
     let sqT = 0, strideT = 0, liftT = 0, leanT = 0, sitT = 0, bobT = 0, rate = 0, lookT = [0, 0], tiltT = 0;
@@ -476,8 +486,7 @@ export function createPet(els, opts) {
         drowseT = pet.willSleep && free ? clamp((mt - (pet.dur - 1.6)) / 1.2, 0, 1) : .15;
         if (pet.drowse > .5) leanT = 7 * pet.drowse * Math.pow(Math.max(0, Math.sin(T * 1.3)), 6);
         if (free && mt > pet.dur) {
-          if (pet.willSleep) setMode('sleep', { dur: rnd(8, 12) });
-          else { setMode('idle'); pet.sqv -= 1.2; pet.nextAt = T + rnd(1.5, 3); }
+          setMode('idle'); pet.sqv -= 1.2; pet.nextAt = T + rnd(1.5, 3);
         }
         break;
       }
@@ -685,7 +694,15 @@ export function createPet(els, opts) {
     pet.sqv += clamp(impact * .0024, .8, 4.5);
     play('land', 'move', kind !== 'jump' && impact > 1000);
     dustAt(128, impact > 900 ? 7 : 3, 70);
-    if (kind === 'throw' && impact > 1000) { setMode('dizzy'); onEvent('touch', { kind: 'crash' }); return; }
+    if (kind === 'throw' && impact > 1000) {
+      setMode('land');
+      pulse('shiver', 1.2);
+      pet.expr = 'flustered';
+      pet.exprUntil = T + 1.4;
+      pet.nextAt = T + 2.2;
+      onEvent('touch', { kind: 'crash' });
+      return;
+    }
     setMode('land');
     if (kind === 'throw') { pet.expr = 'surprised'; pet.exprUntil = T + .9; pet.nextAt = T + 2; }
     else if (kind === 'drop') { pet.expr = 'happy'; pet.exprUntil = T + 1.6; pet.nextAt = T + 2.6; }
@@ -870,8 +887,10 @@ export function createPet(els, opts) {
     if (pet.mode !== 'drag') return;
     Object.assign(pointer, { x: p.x, y: p.y, vx: 0, samples: [] });
     pet.x = clamp(p.x, minX(), maxX());
+    if (!freeGround) floorY = floorAtX(pet.x, p.y);
     pet.fy = Math.min(floorY, p.y + 220 * S);
     if (freeGround) pet.gy = clamp(pet.fy, minY(), floorY);
+    else pet.gy = floorY;
     pet.vx = 0; pet.vy = 0; pet.gvy = 0;
     pet.airKind = 'drop';
     setMode('air');

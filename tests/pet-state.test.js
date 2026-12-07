@@ -132,3 +132,56 @@ test('idle motions include the bow and run keyframes', () => {
   assert.equal(update.motion, 'run');
 });
 
+test('a conversation pet.action drives a motion and transient expression', () => {
+  const { sm, advance } = machine();
+  let update = sm.handle({ type: 'pet.action', action: 'wave', expression: 'happy' });
+  assert.equal(update.motion, 'wave');
+  assert.equal(update.expression, 'happy');
+
+  advance(2700);
+  update = sm.tick();
+  assert.equal(update.expression, 'neutral');
+  assert.equal(sm.handle({ type: 'pet.action', action: 'not-a-motion' }).motion, null);
+  assert.equal(sm.handle({ type: 'pet.action', action: 'dizzy' }).motion, null);
+  assert.equal(sm.handle({ type: 'pet.action', action: 'sleep' }).motion, null);
+  assert.equal(sm.handle({ type: 'pet.action', action: 'dance' }).motion, null);
+});
+
+test('rapid pet.action events queue in order, emit receipts, and drop oldest on overflow', () => {
+  let now = 10_000;
+  const sm = new PetStateMachine({
+    now: () => now,
+    random: () => 0.1,
+    maxMotionQueue: 2,
+    motionDispatchGapMs: 500,
+  });
+  const receipts = [];
+  sm.on('action.receipt', (receipt) => receipts.push(receipt));
+
+  const first = sm.handle({ type: 'pet.action', id: 'a1', action: 'wave', expression: 'happy' });
+  assert.equal(first.motion, 'wave');
+  assert.deepEqual(receipts.at(-1), { id: 'a1', action: 'wave', status: 'played', at: 10_000 });
+
+  sm.handle({ type: 'pet.action', id: 'a2', action: 'jump' });
+  sm.handle({ type: 'pet.action', id: 'a3', action: 'spin', expression: 'excited' });
+  sm.handle({ type: 'pet.action', id: 'a4', action: 'sit' });
+
+  assert.ok(receipts.some((r) => r.id === 'a2' && r.status === 'dropped' && r.reason === 'queue-overflow'));
+  assert.ok(receipts.some((r) => r.id === 'a3' && r.status === 'queued'));
+  assert.ok(receipts.some((r) => r.id === 'a4' && r.status === 'queued'));
+
+  now += 500;
+  const second = sm.tick();
+  assert.equal(second.motion, 'spin');
+  assert.equal(second.expression, 'excited');
+  assert.ok(receipts.some((r) => r.id === 'a3' && r.status === 'played'));
+
+  now += 500;
+  const third = sm.tick();
+  assert.equal(third.motion, 'sit');
+  assert.ok(receipts.some((r) => r.id === 'a4' && r.status === 'played'));
+
+  sm.handle({ type: 'pet.action', id: 'bad', action: 'invalid-move' });
+  assert.ok(receipts.some((r) => r.id === 'bad' && r.status === 'dropped' && r.reason === 'invalid-action'));
+});
+

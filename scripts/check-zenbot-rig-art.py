@@ -113,7 +113,7 @@ def draw_expressions_overview(manifest):
     return out
 
 
-def draw_compose_comparison():
+def draw_compose_comparison(manifest):
     master_im = Image.open(CHAR_ROOT / "source/zenbot-master-trim.png").convert("RGBA").resize((1117, 1409), Image.Resampling.LANCZOS)
     comp_path = BUILD_ROOT / "compose-check.png"
     if not comp_path.exists():
@@ -142,7 +142,7 @@ def draw_compose_comparison():
     draw.text((24, 18), "zenbot rig composition comparison (master vs composed vs 4x diff)", font=load_font(26, True), fill="#eef2f7")
     panels = [
         ("Master (1117x1409)", master_im),
-        ("Rig Composed (18 parts)", comp_im),
+        (f"Rig Composed ({len(manifest['parts'])} parts)", comp_im),
         (f"Diff > 12: {int(visible_diff.sum())} px", diff_im),
     ]
     for i, (title, im) in enumerate(panels):
@@ -215,7 +215,7 @@ def main():
 
     parts_sheet = draw_parts_overview(manifest)
     expr_sheet = draw_expressions_overview(manifest)
-    comp_sheet, comp_stats = draw_compose_comparison()
+    comp_sheet, comp_stats = draw_compose_comparison(manifest)
 
     report = {
         "manifest": manifest_path.relative_to(ROOT).as_posix(),

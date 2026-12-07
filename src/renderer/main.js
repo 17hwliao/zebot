@@ -1,6 +1,8 @@
 import { createPet } from './kit/body.js';
 import { createTerminalBot } from './figures/terminal-bot.js';
 import { mountMotionControls, performMotion } from './motion-demo.js';
+import { FramePacer, nextHitState, shouldSendAnchor } from './frame-timing.js';
+import { floorForStagePoint } from './display-ground.js';
 
 const petG = document.getElementById('petG');
 const shadowEl = document.getElementById('shadow');
@@ -41,8 +43,13 @@ const stage = {
   W: window.innerWidth,
   H: window.innerHeight,
   floorY: window.innerHeight - 16,
-  S: 1.18,
+  S: 1.18 * (Number(params.get('petScale')) || 0.7),
 };
+let displayAreas = [];
+
+function floorAt(stageX, stageY) {
+  return floorForStagePoint(displayAreas, stageX, stageY, stage.H - 16);
+}
 
 let update = {
   state: 'idle',
@@ -89,6 +96,16 @@ let figureReady = false;
 let characterVersion = 0;
 let calibrationSaveTimer = null;
 let calibrationSaveChain = Promise.resolve();
+let panelOpen = false;
+let lastAnchorAt = null;
+let lastAnchor = null;
+let anchorDirty = true;
+let lastWheelAt = 0;
+
+function requestAnchor() {
+  anchorDirty = true;
+  lastAnchorAt = null;
+}
 
 function withTrailingSlash(value) {
   return value.endsWith('/') ? value : `${value}/`;
@@ -191,8 +208,8 @@ function applyUpdate(next) {
   body.setListening(update.state === 'listening');
   body.setThinking(update.state === 'thinking');
   body.setStatus(update.status ?? null);
-  body.setRoam(update.roam ? 'free' : 'off');
-  if (next.motion) body.doWord(next.motion);
+  body.setRoam(update.roam && !panelOpen ? 'free' : 'off');
+  if (next.motion) requestedMotion = next.motion;
   voiceEl.classList.toggle('show', update.state === 'listening');
 
   if (next.bubble && next.bubble.id !== bubbleId) {
@@ -210,10 +227,14 @@ function receiveUpdate(next) {
   if (figureReady) applyUpdate(next);
 }
 
-function positionBubble() {
-  if (!body) return;
-  const layout = body.layout();
-  const anchor = layout?.bubble ?? { x: stage.W / 2, y: stage.H - 220 };
+function positionBubble(layout = null) {
+  if (
+    !body
+    || !bubbleEl.classList.contains('show')
+    || !bubbleEl.textContent.trim()
+  ) return;
+  const currentLayout = layout ?? body.layout();
+  const anchor = currentLayout?.bubble ?? { x: stage.W / 2, y: stage.H - 220 };
   const half = bubbleEl.offsetWidth / 2;
   const x = Math.max(half + 8, Math.min(stage.W - half - 8, anchor.x));
   const y = Math.max(bubbleEl.offsetHeight + 10, anchor.y - 8);
@@ -359,11 +380,12 @@ async function fallbackZenbotRigToSprite(failedFigure, expectedVersion, error) {
   }
 }
 
-async function createZenbotRigFor(expectedVersion) {
+async function createZenbotRigFor(expectedVersion, skin = character.skin) {
   const createZenbotRigFigure = await loadZenbotRigFactory();
   const holder = { figure: null };
   const figure = await createZenbotRigFigure({
     baseUrl: '/characters/zenbot/rig/',
+    skin,
     calibration: { ...calibration },
     calibrate: CALIBRATE,
     raster: preview,
@@ -425,7 +447,7 @@ async function createZenbotFor(next = character, expectedVersion = characterVers
     : 'sprite';
   if (requested !== 'sprite') {
     try {
-      return { figure: await createZenbotRigFor(expectedVersion), renderer: 'rig' };
+      return { figure: await createZenbotRigFor(expectedVersion, next.skin), renderer: 'rig' };
     } catch (error) {
       console.warn(`[codex-pet] zenbot ${requested} renderer unavailable; falling back to sprite`, error);
       if (requested === 'rig') {
@@ -602,10 +624,21 @@ async function switchCharacter(next) {
   }
   if (figure === 'zenbot') {
     if (zenbotFigure && mountedFigure === 'zenbot' && !rendererChanged) {
-      characterVersion += 1;
+      const version = ++characterVersion;
+      let switched = true;
+      if (skin && skin !== zenbotFigure.skin) {
+        switched = typeof zenbotFigure.setSkin === 'function'
+          ? Boolean(await zenbotFigure.setSkin(skin))
+          : false;
+        if (version !== characterVersion) return;
+      }
       figureReady = true;
       applyFigureTheme(zenbotFigure);
-      showTransientBubble(`已换上：${label}`, 'info', 1200);
+      showTransientBubble(
+        switched ? `已换上：${label}` : '当前精灵渲染器不支持换肤，请切到 Rig 模式',
+        switched ? 'info' : 'warn',
+        1600,
+      );
       return;
     }
     await mountZenbot(selected, { notify: true });
@@ -683,6 +716,7 @@ function createBody(figure) {
       figure,
       skin: character.skin,
       bounds: () => stage,
+      floorAt: (x, y) => floorAt(x, y),
       enter: 'drop',
       roam: 'off',
       startX: stage.W * .5,
@@ -704,32 +738,76 @@ function createBody(figure) {
 }
 
 let last = performance.now();
+const framePacer = new FramePacer({ maxFps: 60 });
+let lastPointer = { x: -1e6, y: -1e6 };
+let hit = false;
+
+function publishHit(nextHit) {
+  if (document.hidden) return;
+  const state = nextHitState(hit, nextHit);
+  if (!state.changed) return;
+  hit = state.hit;
+  window.pet?.setHit(hit);
+}
+
 function frame(now) {
   if (!body) return;
-  const dt = Math.min(.05, Math.max(.001, (now - last) / 1000));
+  if (document.hidden) {
+    last = now;
+    requestAnimationFrame(frame);
+    return;
+  }
+  if (!framePacer.shouldRender(now)) {
+    requestAnimationFrame(frame);
+    return;
+  }
+  const dt = now >= last
+    ? Math.min(.05, Math.max(.001, (now - last) / 1000))
+    : .001;
   last = now;
   motionControls?.tick(now);
   if (requestedMotion && performMotion(body, requestedMotion)) requestedMotion = null;
   body.step(dt);
   body.render();
   if (update.speaking) body.talk();
-  positionBubble();
-  window.pet?.setHit(hitTest(body.layout(), lastPointer));
+
+  const layout = body.layout();
+  positionBubble(layout);
+  const box = layout.box;
+  const airborne = layout.mode === 'drag' || layout.mode === 'air';
+  const groundY = Number.isFinite(layout.y) ? layout.y : body.bounds.floorY;
+  const nextAnchor = {
+    x: box.x,
+    y: airborne ? box.y : groundY - box.h,
+    width: box.w,
+    height: box.h,
+  };
+  const wantsAnchor = !panelOpen || anchorDirty || layout.moving;
+  if (wantsAnchor && shouldSendAnchor(now, lastAnchorAt, nextAnchor, lastAnchor, {
+    intervalMs: panelOpen ? 16 : 250,
+    epsilon: panelOpen ? 0.5 : 1,
+  })) {
+    lastAnchorAt = now;
+    lastAnchor = nextAnchor;
+    anchorDirty = false;
+    window.pet?.anchor(nextAnchor);
+  }
+  publishHit(hitTest(layout, lastPointer));
   requestAnimationFrame(frame);
 }
 
-let lastPointer = { x: -1e6, y: -1e6 };
-let hit = false;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  const now = performance.now();
+  last = now;
+  framePacer.reset();
+});
 
 window.addEventListener('mousemove', (event) => {
   if (!body) return;
   lastPointer = toStage(event);
   body.pointerMove(lastPointer);
-  const nextHit = hitTest(body.layout(), lastPointer);
-  if (nextHit !== hit) {
-    hit = nextHit;
-    window.pet?.setHit(hit);
-  }
+  publishHit(hitTest(body.layout(), lastPointer));
 }, { passive: true });
 
 window.addEventListener('mousedown', (event) => {
@@ -751,10 +829,7 @@ window.addEventListener('mouseleave', () => {
   if (!body) return;
   body.pointerLeave();
   lastPointer = { x: -1e6, y: -1e6 };
-  if (hit) {
-    hit = false;
-    window.pet?.setHit(false);
-  }
+  publishHit(false);
 });
 
 window.addEventListener('contextmenu', (event) => {
@@ -769,12 +844,14 @@ window.addEventListener('keydown', (event) => {
 window.addEventListener('resize', () => {
   stage.W = window.innerWidth;
   stage.H = window.innerHeight;
-  stage.floorY = window.innerHeight - 16;
+  stage.floorY = floorAt(stage.W / 2);
   body?.resize();
+  requestAnchor();
 });
 
 window.pet?.onUpdate(receiveUpdate);
 window.pet?.onMotion((word) => { requestedMotion = word; });
+window.pet?.onHitReset?.(() => { hit = false; });
 window.pet?.onCharacter((next) => {
   if (!body) {
     pendingCharacter = next;
@@ -888,4 +965,33 @@ async function initializeCharacter() {
   schedulePreviewWord();
 }
 
+window.pet?.onScale((scale) => {
+  stage.S = 1.18 * scale;
+  document.documentElement.dataset.petScale = String(scale);
+  body?.resize();
+  requestAnchor();
+});
+window.pet?.onDisplays((areas) => {
+  displayAreas = Array.isArray(areas) ? areas : [];
+  stage.floorY = floorAt(stage.W / 2);
+  body?.resize();
+  requestAnchor();
+});
+window.pet?.onPanel(({ open }) => {
+  panelOpen = open;
+  if (!body) return;
+  body.setRoam(open ? 'off' : update.roam ? 'free' : 'off');
+  if (open && ['walk', 'run'].includes(body.layout().mode)) body.doWord('stand');
+  requestAnchor();
+});
+window.addEventListener('wheel', (event) => {
+  if (!body || !hitTest(body.layout(), toStage(event))) return;
+  event.preventDefault();
+  if (performance.now() - lastWheelAt < 100) return;
+  lastWheelAt = performance.now();
+  void window.pet?.setScale({ delta: event.deltaY < 0 ? 0.1 : -0.1 }).catch(console.error);
+}, { passive: false });
+window.addEventListener('dblclick', (event) => {
+  if (body && hitTest(body.layout(), toStage(event))) window.pet?.openChat();
+});
 void initializeCharacter();

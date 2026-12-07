@@ -566,6 +566,32 @@ test('real zenbot gait keeps soles horizontal and grounded, hips attached, and s
   rig.dispose();
 });
 
+test('seated pose swaps the whole rig for the dedicated sitting drawing', () => {
+  const raw = JSON.parse(readFileSync(new URL('../assets/characters/zenbot/rig/manifest.json', import.meta.url), 'utf8'));
+  const manifest = validateZenbotRigManifest(raw);
+  const model = createZenbotRigModel(manifest);
+  installZenbotGait(model);
+  const { document } = createMockGlDocument();
+  const rig = createRig(document.createElement('canvas'), model);
+  const evaluated = evaluateZenbotRig({ mode: 'sit', modeT: 12, sit: 1 }, 12, { manifest });
+  const states = adaptZenbotRigState(evaluated, manifest).deformers;
+
+  for (const [leg, shoeX, sole] of [['leg_l', 122, 254.75], ['leg_r', 150, 252.27]]) {
+    const grounded = rig.point(leg, states, shoeX, sole);
+    assert.ok(Math.abs(grounded[1] - sole) < 2, `${leg} shoe stays on the floor`);
+  }
+  for (const part of manifest.parts) {
+    const expected = part.id === 'sit_full' ? 1 : 0;
+    assert.ok(
+      Math.abs(evaluated.alpha[part.id] - expected) < 0.01,
+      `${part.id} has the seated layer alpha`,
+    );
+  }
+  const sole = rig.point('sit_full', states, 140, 256);
+  assert.ok(Math.abs(sole[1] - 256) < 2, 'sitting drawing keeps its feet on the floor');
+  rig.dispose();
+});
+
 test('hair crown follows the head exactly while only lower lengths sway', () => {
   const raw = JSON.parse(readFileSync(new URL('../assets/characters/zenbot/rig/manifest.json', import.meta.url), 'utf8'));
   const manifest = validateZenbotRigManifest(raw);

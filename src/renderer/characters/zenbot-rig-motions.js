@@ -19,6 +19,14 @@ export const ZENBOT_RIG_DEFORMER_IDS = Object.freeze([
   'skirt',
   'leg_l',
   'leg_r',
+  'sit_full',
+]);
+
+const ZENBOT_PART_IDS = Object.freeze([
+  'hair_back', 'leg_l', 'leg_r', 'shoe_l', 'shoe_r',
+  'skirt_back', 'torso', 'skirt_front',
+  'jacket_front', 'badge', 'arm_l', 'arm_r', 'hand_l', 'hand_r',
+  'face_base', 'hair_front', 'headphones', 'hair_ornament', 'sit_full',
 ]);
 
 export const ZENBOT_RIG_GESTURE_IDS = Object.freeze([
@@ -217,6 +225,7 @@ function pose() {
     touched: new Set(),
     gaze: null,
     hints: {},
+    alpha: {},
   };
 }
 
@@ -270,6 +279,7 @@ function mergePose(base, gesture) {
   if (gesture.gaze) out.gaze = { ...gesture.gaze };
   else if (base.gaze) out.gaze = { ...base.gaze };
   out.hints = { ...base.hints, ...gesture.hints };
+  out.alpha = { ...base.alpha, ...gesture.alpha };
   return out;
 }
 
@@ -531,19 +541,64 @@ function lastingProgress(elapsed, seconds) {
   return clamp(elapsed / seconds, 0, 1);
 }
 
-function applySit(target, elapsed) {
+const SIT_POSE = Object.freeze({
+  bodyDrop: 36,
+  legX: 0,
+  legY: -36,
+});
+
+/**
+ * Matches the whale figure's sit: the hips drop until they reach the floor and the
+ * skirt is pulled down and spread wide so its hem pools on the ground. The gait layer
+ * reparents the legs under the body, so lifting them by the same drop keeps the
+ * shoes at their original floor contact while the torso settles. `plop` (0..1)
+ * squashes the body on the way down.
+ */
+function applySeatedBase(target, amount, plop = 0, context = null) {
+  const k = clamp(amount, 0, 1);
+  if (k <= 0) return;
+  const sitIn = smoothstep(0.45, 0.72, k);
+  addDeformer(target, 'body', {
+    ty: SIT_POSE.bodyDrop * k - 0.8 * plop,
+    a: -0.6 * k,
+    sx: 1 + 0.035 * plop,
+    sy: 1 - 0.055 * plop,
+  });
+  addDeformer(target, 'chest', { a: 1 * k, ty: -0.6 * k });
+  addDeformer(target, 'head', { a: 1.2 * k, ty: 0.5 * k });
+  addDeformer(target, 'arm_l', { a: -34 * k, tx: 4 * k, ty: 1 * k });
+  addDeformer(target, 'arm_r', { a: 34 * k, tx: -4 * k, ty: 1 * k });
+  addDeformer(target, 'hair_back', { a: 1 * k });
+  addDeformer(target, 'skirt', { a: -1.6 * k });
+  addDeformer(target, 'leg_l', {
+    tx: SIT_POSE.legX * k,
+    ty: SIT_POSE.legY * k,
+  });
+  addDeformer(target, 'leg_r', {
+    tx: -SIT_POSE.legX * k,
+    ty: SIT_POSE.legY * k,
+  });
+  addDeformer(target, 'sit_full', {
+    ty: -12 * (1 - k) - 0.8 * plop,
+    sx: 1 + 0.035 * plop,
+    sy: 1 - 0.055 * plop,
+  });
+  const partIds = context?.partIds?.length ? context.partIds : ZENBOT_PART_IDS;
+  target.hints.sitFull = sitIn;
+  for (const id of partIds) target.alpha[id] = id === 'sit_full' ? sitIn : 1 - sitIn;
+}
+
+function applySit(target, elapsed, context) {
   const p = lastingProgress(elapsed, 0.8);
-  const bend = smoothstep(0, 0.35, p) * (1 - smoothstep(0.35, 0.6, p));
-  const seat = smoothstep(0.35, 0.6, p);
-  addDeformer(target, 'body', { ty: 8.5 * seat + 1.2 * bend, sy: 1 - 0.025 * bend });
-  addDeformer(target, 'chest', { a: 1.2 * seat, ty: 1.8 * seat });
-  addDeformer(target, 'head', { a: 1.5 * seat, ty: 0.8 * seat });
-  addDeformer(target, 'arm_l', { a: 5 * seat });
-  addDeformer(target, 'arm_r', { a: -5 * seat });
-  addDeformer(target, 'hair_back', { a: 1.3 * seat });
-  addDeformer(target, 'skirt', { a: -2.8 * seat, ty: 1.6 * seat });
-  addDeformer(target, 'leg_l', { a: 27 * seat + 3 * bend, tx: 2.4 * seat, ty: -2 * seat });
-  addDeformer(target, 'leg_r', { a: -27 * seat - 3 * bend, tx: -2.4 * seat, ty: -2 * seat });
+  const seat = smoothstep(0.08, 0.55, p);
+  const plop = Math.sin(Math.PI * smoothstep(0.35, 0.92, p)) * (1 - smoothstep(0.92, 1, p));
+  applySeatedBase(target, seat, 0.9 * plop, context);
+  const breathe = Math.sin((TAU * elapsed) / 4.2);
+  addDeformer(target, 'sit_full', {
+    ty: 0.7 * breathe * seat,
+    a: 0.25 * breathe * seat,
+    sy: 1 + 0.004 * Math.max(0, breathe) * seat,
+  });
 }
 
 function applySleep(target, elapsed, time) {
@@ -700,7 +755,7 @@ function applyMotion(target, id, elapsed, time, options, context) {
     case 'nod': applyNod(target, elapsed); break;
     case 'shake': applyShake(target, elapsed); break;
     case 'spin': applySpin(target, elapsed); break;
-    case 'sit': applySit(target, elapsed); break;
+    case 'sit': applySit(target, elapsed, context); break;
     case 'sleep': applySleep(target, elapsed, time); break;
     case 'dizzy': applyDizzy(target, elapsed); break;
     case 'walk':
@@ -856,19 +911,13 @@ function applySecondary(target, frame, options, context) {
   target.deformers.skirt.a = clamp(skirt, -ZENBOT_RIG_LIMITS.skirtSway, ZENBOT_RIG_LIMITS.skirtSway);
 }
 
-function applySeatedContinuity(target, frame, options, context) {
+function applySeatedContinuity(target, frame, options, context, time) {
   const sit = clamp(finite(frame?.sit, finite(options.sitK, 0)), 0, 1);
   if (sit <= 0) return;
   if (['sit', 'sleep'].includes(context.baseId) || ['sit', 'sleep'].includes(context.motionId)) return;
-  addDeformer(target, 'body', { ty: 8.5 * sit, sy: 1 - 0.01 * sit });
-  addDeformer(target, 'chest', { a: 1.2 * sit, ty: 1.8 * sit });
-  addDeformer(target, 'head', { a: 1.5 * sit, ty: 0.8 * sit });
-  addDeformer(target, 'arm_l', { a: 5 * sit });
-  addDeformer(target, 'arm_r', { a: -5 * sit });
-  addDeformer(target, 'hair_back', { a: 1.3 * sit });
-  addDeformer(target, 'skirt', { a: -2.8 * sit, ty: 1.6 * sit });
-  addDeformer(target, 'leg_l', { a: 27 * sit, tx: 2.4 * sit, ty: -2 * sit });
-  addDeformer(target, 'leg_r', { a: -27 * sit, tx: -2.4 * sit, ty: -2 * sit });
+  applySeatedBase(target, sit, 0, context);
+  const breathe = Math.sin((TAU * time) / 4.2) * sit;
+  addDeformer(target, 'sit_full', { ty: 0.7 * breathe, sy: 1 + 0.004 * Math.max(0, breathe) });
 }
 
 function finalizeDeformers(target) {
@@ -903,11 +952,16 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
   const t = normalizeTime(time, safeFrame);
   const mode = typeof safeFrame.mode === 'string' ? safeFrame.mode : 'idle';
   const resolved = resolveZenbotRigMotion(safeFrame, safeOptions);
+  const partIds = Array.isArray(safeOptions.manifest?.parts)
+    ? safeOptions.manifest.parts.map((part) => part?.id).filter((id) => typeof id === 'string')
+    : null;
   const context = {
     mode,
     motionId: resolved.id,
     baseId: resolved.baseId,
     gait: null,
+    partIds,
+    hasSitFull: partIds ? partIds.includes('sit_full') : true,
   };
 
   const base = pose();
@@ -930,7 +984,20 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
   }
 
   const active = resolved.gestureId ? mergePose(base, gesture) : base;
-  applySeatedContinuity(active, safeFrame, safeOptions, context);
+  applySeatedContinuity(active, safeFrame, safeOptions, context, t);
+  const sitFullWeight = clamp(finite(active.hints.sitFull, 0), 0, 1);
+  if (resolved.gestureId && sitFullWeight > 0.01) {
+    const gBody = gesture.deformers.body;
+    const gChest = gesture.deformers.chest;
+    const gHead = gesture.deformers.head;
+    addDeformer(active, 'sit_full', {
+      a: (gBody.a + gChest.a * 0.35 + gHead.a * 0.4) * sitFullWeight,
+      tx: (gBody.tx + gHead.tx * 0.45) * sitFullWeight,
+      ty: (gBody.ty + gHead.ty * 0.45) * sitFullWeight,
+      sx: 1 + (gBody.sx - 1) * sitFullWeight,
+      sy: 1 + (gBody.sy - 1) * sitFullWeight,
+    });
+  }
   const breath = applyIdleBreath(active, t, safeOptions, context);
 
   if (resolved.id === 'walk' || resolved.id === 'run') {
@@ -939,6 +1006,10 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
   }
   applySecondary(active, safeFrame, safeOptions, context);
   const deformers = finalizeDeformers(active);
+  const alpha = {};
+  for (const [id, value] of Object.entries(active.alpha ?? {})) {
+    if (Number.isFinite(Number(value))) alpha[id] = clamp(Number(value), 0, 1);
+  }
 
   const spec = resolved.id ? specOf(resolved.id) : null;
   const activeElapsed = resolved.id
@@ -1033,6 +1104,7 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
       faceMix: clean(faceMix),
     },
     deformers,
+    alpha,
   };
 }
 

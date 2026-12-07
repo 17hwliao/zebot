@@ -1,15 +1,13 @@
 export const MOTION_CHOICES = Object.freeze([
   ['walk', '走路'], ['run', '跑步'], ['stand', '站立'], ['jump', '跳跃'],
   ['hop', '小跳'], ['look', '张望'], ['turn', '转身'], ['nod', '点头'],
-  ['shake', '摇头'], ['spin', '旋转'], ['sit', '坐下'], ['sleep', '睡觉'],
-  ['dizzy', '眩晕'], ['wave', '招手'], ['bow', '鞠躬'], ['shiver', '发抖'],
-  ['flap', '扑腾'], ['dance', '跳舞'],
+  ['shake', '摇头'], ['spin', '旋转'], ['sit', '坐下'], ['wave', '招手'],
+  ['bow', '鞠躬'], ['shiver', '发抖'], ['flap', '扑腾'],
 ]);
 
 const SEQUENCE = [
   ['walk', 6500], ['run', 3500], ['wave', 2000], ['jump', 2000],
-  ['turn', 1200], ['bow', 2000], ['dance', 4000], ['sit', 2500],
-  ['sleep', 3000], ['stand', 1500],
+  ['turn', 1200], ['bow', 2000], ['sit', 2500], ['stand', 1500],
 ];
 
 export function performMotion(body, word) {

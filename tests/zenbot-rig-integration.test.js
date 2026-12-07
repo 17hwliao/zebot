@@ -187,7 +187,7 @@ function createMockWebGLSurface() {
   };
 }
 
-test('shipped on-disk zenbot rig manifest validates with full 18 parts, 19 expressions, 18 motions', () => {
+test('shipped on-disk zenbot rig manifest validates with full 19 parts, 19 expressions, 18 motions', () => {
   const rawRig = JSON.parse(fs.readFileSync(RIG_MANIFEST_PATH, 'utf8'));
   const rawSprite = JSON.parse(fs.readFileSync(SPRITE_MANIFEST_PATH, 'utf8'));
   const availableFiles = collectPngs(RIG_ROOT);
@@ -197,7 +197,7 @@ test('shipped on-disk zenbot rig manifest validates with full 18 parts, 19 expre
     referenceManifest: rawSprite,
   });
 
-  assert.equal(manifest.parts.length, 18);
+  assert.equal(manifest.parts.length, 19);
   assert.equal(Object.keys(manifest.expressions).length, 19);
   assert.equal(Object.keys(manifest.motions).length, 18);
   assert.equal(manifest.coverage.complete, true);
@@ -205,11 +205,27 @@ test('shipped on-disk zenbot rig manifest validates with full 18 parts, 19 expre
   assert.deepEqual(manifest.coverage.motions.missing, []);
 
   const model = createZenbotRigModel(manifest);
-  assert.equal(model.parts.length, 18);
+  assert.equal(model.parts.length, 19);
   assert.ok(model.deformers.root);
   for (const id of ZENBOT_RIG_DEFORMER_IDS) {
     assert.ok(model.deformers[id], `missing deformer ${id}`);
   }
+
+  const standingParts = manifest.parts.filter((part) => part.id !== 'sit_full');
+  const sitPart = manifest.parts.find((part) => part.id === 'sit_full');
+  assert.ok(sitPart, 'missing sit_full part');
+  const standMinX = Math.min(...standingParts.map((part) => part.box[0]));
+  const standMaxX = Math.max(...standingParts.map((part) => part.box[0] + part.box[2]));
+  const standMinY = Math.min(...standingParts.map((part) => part.box[1]));
+  const standMaxY = Math.max(...standingParts.map((part) => part.box[1] + part.box[3]));
+  const standW = standMaxX - standMinX;
+  const standH = standMaxY - standMinY;
+  const [sitX, sitY, sitW, sitH] = sitPart.box;
+  const sitCx = sitX + sitW / 2;
+  assert.ok(sitH < standH * 0.92, `sit_full height ${sitH} must stay lower than standing height ${standH}`);
+  assert.ok(sitY > standMinY + 25, `sit_full top ${sitY} must drop noticeably below standing crown ${standMinY}`);
+  assert.ok(Math.abs(sitW - standW) < 12, `sit_full width ${sitW} must match standing scale ${standW}`);
+  assert.ok(Math.abs(sitCx - manifest.drawing.centerX) <= 2, `sit_full center ${sitCx} must align with ${manifest.drawing.centerX}`);
 });
 
 test('all 18 motions adapt cleanly to the real on-disk rig manifest with zero missing deformers', () => {
