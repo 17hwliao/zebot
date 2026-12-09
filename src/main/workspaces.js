@@ -73,13 +73,16 @@ export class WorkspaceStore {
     const deadline = Date.now() + 650;
     while (directories.length && visited.size < 1200 && found.size < 30 && Date.now() < deadline) {
       const { directory, depth } = directories.shift();
-      if (visited.has(directory)) continue;
-      visited.add(directory);
+      let canonical;
+      try { canonical = await fs.realpath(directory); } catch { continue; }
+      const visitKey = process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+      if (visited.has(visitKey)) continue;
+      visited.add(visitKey);
       let entries;
-      try { entries = await fs.readdir(directory, { withFileTypes: true }); } catch { continue; }
+      try { entries = await fs.readdir(canonical, { withFileTypes: true }); } catch { continue; }
       for (const entry of entries) {
         if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.') || SKIP.has(entry.name)) continue;
-        const child = path.join(directory, entry.name);
+        const child = path.join(canonical, entry.name);
         match(child);
         if (depth < 1) directories.push({ directory: child, depth: depth + 1 });
         if (found.size >= 30) break;
