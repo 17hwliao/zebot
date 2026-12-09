@@ -63,7 +63,7 @@ test('workspace search finds nearby projects, ignores dependency trees and remem
   const nearby = path.join(root, 'target-project');
   await fs.mkdir(current); await fs.mkdir(nearby);
   await fs.mkdir(path.join(root, 'node_modules', 'target-hidden'), { recursive: true });
-  const store = new WorkspaceStore({ userData: path.join(root, 'settings'), defaultCwd: current });
+  const store = new WorkspaceStore({ userData: path.join(root, 'settings'), defaultCwd: current, searchRoots: [root] });
   const found = await store.search('target');
   assert.deepEqual(found.map((entry) => entry.name), ['target-project']);
   const selected = await store.use(nearby);
