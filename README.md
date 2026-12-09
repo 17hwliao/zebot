@@ -88,7 +88,7 @@ npm run chat
 | 切换所在显示器 | 右键人物 →「显示器」（多屏环境下可见） |
 | 手动唤醒 / 完全退出 | `Ctrl+Alt+Space` 唤醒 · 托盘「退出」或 `Ctrl+Alt+Q` 完全退出 |
 
-> 当前采用**源码分发**，尚未发布打包安装程序或 GitHub Release。如需生成或重建 Zenbot 配色贴图，可执行 `python scripts/build-zenbot-schemes.py`。
+> 如不想配置 Node.js 环境，可直接从 [Releases](https://github.com/17hwliao/zebot/releases) 下载 Windows 便携版压缩包（`Zenbot-v0.1.0-win32-x64-portable.zip`），解压后双击 `Zenbot.exe` 即可运行。本地自打包可执行 `npm run package:win`；如需重建 Zenbot 配色贴图，可执行 `python scripts/build-zenbot-schemes.py`。
 
 ---
 
@@ -130,13 +130,13 @@ npm run chat:ui-check
 python scripts/check-zenbot-rig-art.py
 ```
 
-上述检查覆盖本地核心逻辑、Electron 渲染与隔离 UI 交互；真实第三方 API Key 联调、物理多屏热插拔与长时挂机压测需在实机环境下自行确认。
+上述检查覆盖本地核心逻辑、Electron 渲染与隔离 UI 交互（GitHub Actions CI 在每次 `push` / `pull_request` 自动执行 `npm test`）；已使用真实 DeepSeek API 完成连接检查、流式文本与 `pet_action` 工具动作触发冒烟，其余第三方服务商视觉与限流策略需按实机环境自行确认。
 
 ---
 
 ## 维护
 
-- 主分支为 `main`，当前处于本地源码迭代阶段，尚未创建远端 Tag 或 GitHub Release。
+- 主分支为 `main`，已配置 GitHub Actions CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）与 Windows 便携版打包脚本（[`scripts/package-win.mjs`](scripts/package-win.mjs)），首个正式发布版本为 `v0.1.0`。
 - 修改 Zenbot 配色脚本或分件清单后，需同步执行 `npm test` 与 `python scripts/check-zenbot-rig-art.py`。
 
 ```text

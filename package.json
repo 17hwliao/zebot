@@ -17,7 +17,8 @@
     "voice:selftest": "node scripts/voice-selftest.js",
     "chat": "electron . --chat",
     "chat:probe": "node scripts/probe-codex.js",
-    "chat:ui-check": "electron scripts/probe-pocket.cjs"
+    "chat:ui-check": "electron scripts/probe-pocket.cjs",
+    "package:win": "node scripts/package-win.mjs"
   },
   "engines": {
     "node": ">=22"
