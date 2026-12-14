@@ -16,7 +16,7 @@
   <a href="#能力"><img alt="Zenbot Rig" src="https://img.shields.io/badge/Rig-15%20Motions%20%C2%B7%207%20Skins-e63946?style=flat&amp;labelColor=080b11" /></a>
   <a href="#快速开始"><img alt="Runtime" src="https://img.shields.io/badge/Node-22%2B%20%C2%B7%20Electron-e63946?style=flat&amp;labelColor=080b11" /></a>
   <a href="#验证"><img alt="Tests" src="https://img.shields.io/badge/Tests-195%20Passing-e63946?style=flat&amp;labelColor=080b11" /></a>
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0--only-e63946?style=flat&amp;labelColor=080b11" /></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache--2.0%20%2B%20AGPL-e63946?style=flat&amp;labelColor=080b11" /></a>
 </p>
 
 <p align="center">
@@ -158,6 +158,6 @@ codex-pet/
 
 ## 许可
 
-- Copyright (C) 2026 `17hwliao`。本项目主仓库采用 **`GPL-3.0-only`** 许可，完整协议见根目录 [`LICENSE`](LICENSE)。
+- Copyright (C) 2026 `17hwliao`。本项目有权独立授权的原创代码采用 **`Apache-2.0`** 许可，完整协议见根目录 [`LICENSE`](LICENSE)。
 - 动作底座 [`src/renderer/kit/`](src/renderer/kit/NOTICE.md) 源自 [Coopanion](https://github.com/Pal-AI-Lab/Coopanion)，遵循 **`AGPL-3.0-or-later`** 许可，完整上游许可全文见 [`src/renderer/kit/LICENSE`](src/renderer/kit/LICENSE)。
-- 分发修改版本时请遵守 GPL-3.0 / AGPL-3.0 对应条款；如需替换动作底座的 AGPL 边界，可独立替换 `src/renderer/kit/` 目录。
+- 当前渲染器直接导入上述组件。分发整套应用时须遵守 AGPL 的相应源码和通知要求。通过网络向用户提供修改版交互服务时，还须按 AGPL 第 13 条向这些用户提供相应源码。仅按 Apache-2.0 复用时，请排除该组件及其衍生代码。
