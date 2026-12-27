@@ -7,6 +7,7 @@ import {
   DEFAULT_CONFIG,
   loadConfig,
   normalizeApiConfig,
+  normalizeChatScene,
   normalizeCalibration,
   publicConfig,
   saveConfig,
@@ -142,4 +143,59 @@ test('config writes use an atomic replacement and preserve the previous file on 
   assert.deepEqual(await fs.readdir(root), ['config.json']);
   const stored = JSON.parse(await fs.readFile(file, 'utf8'));
   assert.equal(stored.api.model, 'kept-model');
+});
+
+test('chat scene round trips on disk and bad or absent window values recover safely', async t => {
+  const dir = await temporaryConfig(t, { window: null });
+  const config = await loadConfig(dir);
+  assert.equal(config.window.chatScene, 'aurora');
+  for (const value of ['studio', 'reading', 'aurora', 'unknown', null, {}, 0]) {
+    const expected = ['reading', 'studio'].includes(value) ? value : 'aurora';
+    assert.equal(normalizeChatScene(value), expected);
+    config.window = { ...config.window, chatScene: value, chatMuted: true, petScale: .8 };
+    await saveConfig(dir, config);
+    const file = path.join(dir, 'config.json');
+    const disk = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.equal(disk.window.chatScene, expected);
+    assert.deepEqual((await loadConfig(dir)).window, { ...config.window, chatScene: expected });
+  }
+  assert.equal(DEFAULT_CONFIG.window.chatScene, 'aurora');
+});
+
+test('legacy or malformed API settings never transfer credentials to a fallback address', async t => {
+  const dir = await temporaryConfig(t);
+  for (const patch of [{ preset:'unknown' }, { baseUrl: 'http://remote.invalid' },
+    { baseUrl: 'https://api.example.com/v1' }, { baseUrl: 'https://x.test/?token=bad' }, { baseUrl: '' }]) {
+    const api = { ...DEFAULT_CONFIG.api, ...patch, apiKey: 'test-only', keyEncrypted: 'test-cipher' };
+    await saveConfig(dir, { ...DEFAULT_CONFIG, api });
+    const loaded = await loadConfig(dir);
+    assert.equal(loaded.api.apiKey, '');
+    assert.equal(loaded.api.keyEncrypted, undefined);
+  }
+  assert.equal(normalizeApiConfig({ preset: 'anthropic', temperature: 2 }).temperature, 1);
+});
+
+test('window.chatMuted defaults to false and normalizes non-boolean values strictly', async t => {
+  assert.equal(DEFAULT_CONFIG.window.chatMuted, false);
+  for (const [raw, expected] of [
+    [undefined, false],
+    [null, false],
+    [0, false],
+    ['', false],
+    [false, false],
+    [1, true],
+    ['yes', true],
+    [{}, true],
+    [true, true],
+  ]) {
+    const dir = await temporaryConfig(t, { window: { chatMuted: raw } });
+    const loaded = await loadConfig(dir);
+    assert.strictEqual(typeof loaded.window.chatMuted, 'boolean');
+    assert.strictEqual(loaded.window.chatMuted, expected);
+
+    await saveConfig(dir, { ...DEFAULT_CONFIG, window: { ...DEFAULT_CONFIG.window, chatMuted: raw } });
+    const disk = JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8'));
+    assert.strictEqual(typeof disk.window.chatMuted, 'boolean');
+    assert.strictEqual(disk.window.chatMuted, expected);
+  }
 });

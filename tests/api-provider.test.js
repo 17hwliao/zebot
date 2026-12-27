@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   API_PRESETS,
+  isAllowedExternalUrl,
   API_PROTOCOLS,
   DEFAULT_SYSTEM_PROMPT,
   PET_ACTIONS,
@@ -405,6 +406,7 @@ test('OpenAI SSE streams text and accumulates streamed tool calls', async (conte
     clientMessageId: 'client-1',
   });
   assert.equal(request.url, 'https://api.openai.com/v1/chat/completions');
+  assert.equal(request.options.redirect, 'error');
   assert.equal(request.options.headers.Authorization, 'Bearer sk-test-secret');
   assert.equal(request.body.stream, true);
   assert.equal(request.body.model, 'gpt-test');
@@ -585,6 +587,7 @@ test('Anthropic requests use x-api-key, base64 images, and tool_use deltas', asy
   });
 
   assert.equal(request.url, 'https://api.anthropic.com/v1/messages');
+  assert.equal(request.options.redirect, 'error');
   assert.equal(request.options.headers['x-api-key'], 'anthropic-secret');
   assert.equal(request.options.headers['anthropic-version'], '2023-06-01');
   assert.equal(request.body.system, 'Anthropic 系统提示');
@@ -665,6 +668,7 @@ test('Gemini requests use streamGenerateContent, inlineData, and functionCall', 
   assert.equal(parsedUrl.origin, 'https://generativelanguage.googleapis.com');
   assert.equal(parsedUrl.pathname, '/v1beta/models/gemini-test:streamGenerateContent');
   assert.equal(parsedUrl.searchParams.get('alt'), 'sse');
+  assert.equal(request.options.redirect, 'error');
   assert.equal(request.options.headers['x-goog-api-key'], 'gemini-secret');
   assert.equal(request.body.systemInstruction.parts[0].text, 'Gemini 系统提示');
   assert.equal(request.body.generationConfig.maxOutputTokens, 456);
@@ -1483,4 +1487,109 @@ test('timeout is reported as TIMEOUT/failed and marked uncertain separately from
   assert.equal(stored.data[0].status, 'failed');
   assert.equal(stored.data[0].error.code, 'TIMEOUT');
   assert.equal(stored.activeTurnId, null);
+});
+
+test('domestic providers, editable stations and exact HTTPS console links', () => {
+  const domestic = API_PRESETS.filter(entry => entry.group === 'domestic' && !entry.aliasOf);
+  assert.deepEqual(domestic.map(entry => entry.id), [
+    'deepseek', 'zhipu', 'qwen', 'moonshot', 'doubao', 'siliconflow', 'minimax', 'hunyuan', 'qianfan', 'stepfun',
+  ]);
+  for (const item of API_PRESETS) {
+    assert.ok(item.guide && item.models.includes(item.defaultModel));
+    assert.equal(item.protocolEditable, ['relay', 'custom'].includes(item.id));
+    assert.equal(isAllowedExternalUrl(item.keyUrl), !item.protocolEditable);
+    assert.equal(isAllowedExternalUrl(item.keyUrl + '/extra'), false);
+  }
+  for (const url of [null, {}, 'javascript:alert(1)', 'http://platform.deepseek.com/api_keys',
+    'https://platform.deepseek.com.evil.test/api_keys', 'https://platform.deepseek.com/api_keys?redirect=1']) {
+    assert.equal(isAllowedExternalUrl(url), false);
+  }
+});
+
+test('model discovery uses protocol headers, trims and deduplicates without changing saved settings', async t => {
+  const requests = [];
+  const { service } = await makeFixture(t, { config: openAiConfig(), fetchImpl: async (url, options) => {
+    requests.push({ url, ...options });
+    return jsonResponse({ data: [{ id: ' a ' }, { id: 'a' }, {}, null, { id: 1 }, { id: ' ' }],
+      models: [{ name: ' models/b ' }, { name: 'b' }, { name: 'models/' }] });
+  } });
+  const saved = service.config;
+  for (const [protocol, header, value, name] of [
+    ['openai', 'Authorization', 'Bearer sk-test-secret', 'a'],
+    ['anthropic', 'x-api-key', 'sk-test-secret', 'a'],
+    ['gemini', 'x-goog-api-key', 'sk-test-secret', 'b'],
+  ]) {
+    assert.deepEqual(await service.fetchModels({ protocol }), { ok: true, status: 200, models: [name], message: '已获取 1 个模型' });
+    const request = requests.at(-1);
+    assert.equal(request.headers[header], value);
+    assert.equal(request.url, 'https://api.openai.com/v1/models');
+    assert.equal(request.redirect, 'error');
+  }
+  assert.equal((await service.fetchModels({ baseUrl: 'https://other.example/v1' })).ok, false);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(service.config, saved);
+});
+
+test('relay permits local keyless discovery and handles an empty list', async t => {
+  const { service } = await makeFixture(t, { config: openAiConfig(), fetchImpl: async (_, options) => {
+    assert.equal(options.headers.Authorization, undefined);
+    return jsonResponse({});
+  } });
+  for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+    const result = await service.fetchModels({ preset: 'relay', baseUrl: 'http://' + host + ':1234/v1' });
+    assert.deepEqual(result.models, []);
+    assert.match(result.message, /可手动填写/);
+  }
+  assert.equal((await service.fetchModels({ preset: 'relay', baseUrl: 'https://relay.example/v1' })).ok, false);
+});
+
+test('discovery errors do not reflect remote content or credentials', async t => {
+  let status;
+  const { service } = await makeFixture(t, { config: openAiConfig(), fetchImpl: async () => {
+    if (typeof status === 'string') throw Object.assign(new Error('sk-test-secret'), { code: status });
+    return jsonResponse({ error: 'sk-test-secret' }, { status });
+  } });
+  for (const [code, hint] of [[401, /无权限/], [403, /无权限/], [404, /未开放/], [405, /未开放/],
+    [500, /500/], ['TIMEOUT', /超时/], ['NETWORK', /网络/]]) {
+    status = code;
+    const result = await service.fetchModels({});
+    assert.equal(result.ok, false);
+    assert.match(result.message, hint);
+    assert.doesNotMatch(JSON.stringify(result), /sk-test-secret/);
+  }
+});
+
+test('19 provider guides include three numbered actions, hints and matching aliases', () => {
+  assert.equal(API_PRESETS.length, 19);
+  for (const p of API_PRESETS) {
+    assert.equal(p.steps.length, 3);
+    p.steps.forEach((step, index) => assert.ok(step.startsWith((index + 1) + '. ') && step.length > 10));
+    assert.ok(p.keyHint.length >= 10);
+    if (p.aliasOf) {
+      const original = API_PRESETS.find(entry => entry.id === p.aliasOf);
+      assert.deepEqual(p.steps, original.steps);
+      assert.equal(p.keyHint, original.keyHint);
+    }
+  }
+  const steps = id => API_PRESETS.find(entry => entry.id === id).steps.join('');
+  assert.match(steps('doubao'), /ep-xxx/);
+  assert.match(steps('qwen'), /北京.*新加坡/);
+  assert.match(steps('relay'), /Anthropic.*Gemini.*v1beta/);
+});
+
+test('external URLs are exact allowlist matches and malformed input never throws', () => {
+  for (const url of ['', 'https://[', 'https://', '://', 'https://user@platform.deepseek.com/api_keys',
+    Symbol(), 123, Object.create(null), { toString() { throw new Error('unexpected conversion'); } }]) {
+    assert.equal(isAllowedExternalUrl(url), false);
+  }
+});
+
+test('placeholder credentials and remote keyless Ollama cannot trigger network requests', async t => {
+  let calls = 0;
+  const { service } = await makeFixture(t, { config: openAiConfig(), fetchImpl: async () => { calls++; } });
+  const placeholder = await service.fetchModels({ preset: 'relay', baseUrl: 'https://api.example.com/v1', apiKey: 'test-only' });
+  assert.equal(placeholder.ok, false);
+  assert.doesNotMatch(placeholder.message, /test-only/);
+  assert.equal((await service.testConnection({ preset: 'ollama', baseUrl: 'https://remote.test/v1' })).ok, false);
+  assert.equal(calls, 0);
 });

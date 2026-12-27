@@ -1,8 +1,49 @@
+import { createFoldedFrames } from './chat-folded-frame.js';
+import { canResetBaseUrl, groupPresets, guideFor, isPlaceholderBaseUrl, normalizeRelayBaseUrl } from './chat-api-helpers.js';
+import { createTransition } from './chat-transition.js';
+import { installButtonSound } from './chat-sound.js';
 import { audioFileToWav } from './audio-input.js';
+import { resolveComposerState } from './chat-composer-state.js';
 import { formatThreadDate } from './date-format.js';
 import { formatPetActionStatus, formatToolDetails, patchRenderedItem } from './chat-render-patch.js';
 
 const elements = Object.fromEntries([...document.querySelectorAll('[id]')].map((element) => [element.id, element]));
+export const folded = createFoldedFrames();
+const sceneKey = 'zenbot.chat.scene';
+const scenePicker = elements['chat-scene'];
+function applyScene(scene) {
+  const value = ['aurora', 'reading', 'studio'].includes(scene) ? scene : 'aurora';
+  scenePicker.value = value;
+  document.documentElement.dataset.pfScene = value;
+}
+try { applyScene(localStorage.getItem(sceneKey)); } catch { applyScene('aurora'); }
+let savedScene = scenePicker.value;
+let sceneTouched = false;
+function rememberScene(value) {
+  savedScene = value;
+  try { localStorage.setItem(sceneKey, value); } catch { /* Optional first-frame cache. */ }
+}
+scenePicker.addEventListener('change', async () => {
+  if (scenePicker.disabled) return;
+  sceneTouched = true;
+  const chatScene = scenePicker.value;
+  applyScene(chatScene);
+  scenePicker.disabled = true;
+  showApiStatus('');
+  try {
+    const result = await api.settings({ chatScene });
+    if (result.chatScene !== chatScene) throw new Error('配色未保存');
+    rememberScene(chatScene);
+  } catch {
+    applyScene(savedScene);
+    showApiStatus('配色保存失败，已恢复上次配色，请重试', 'bad');
+  } finally {
+    scenePicker.disabled = false;
+  }
+});
+folded.mount();
+window.addEventListener('pagehide', () => folded.destroy(), { once: true });
+
 const api = new Proxy({}, { get(_target, method) {
   if (method === 'onEvent') return window.companion.onEvent;
   return async (payload) => {
@@ -21,7 +62,7 @@ const state = {
   connected: false, projects: [], models: [], projectId: '', thread: null,
   backend: { connected: false, ready: false, id: null, label: '未连接会话' }, api: null, apiPresets: [], apiBusy: false, workspaceSearchVersion: 0,
   threads: [], threadCursor: null, listVersion: 0, readVersion: 0, bootVersion: 0,
-  threadsLoading: true,
+  threadsLoading: true, view: 'chat', returnFocus: 'draft', modelsFetchVersion: 0,
   cwd: '', defaultCwd: '', histories: new Map(), drafts: new Map(),
   active: new Map(), uncertain: new Set(), requests: new Map(), sending: false,
   processingAudio: false, recording: null, recordStarting: false, importing: false, searchTimer: null,
@@ -44,6 +85,10 @@ const UNCERTAIN_ERROR_CODES = new Set([
 function node(tag, className, text) {
   const element = document.createElement(tag);
   if (className) element.className = className;
+  if (tag === 'button') {
+    element.type = 'button';
+    element.classList.add(className === 'primary' ? 'pf-btn--primary' : 'pf-btn--ghost');
+  }
   if (text !== undefined) element.textContent = text;
   return element;
 }
@@ -76,25 +121,45 @@ function historyFor(threadId) {
   return state.histories.get(threadId);
 }
 
+function isBackendReady() {
+  return Boolean(state.connected && state.backend.connected && state.backend.ready !== false);
+}
+
+function needsApiConfig() {
+  return Boolean(state.connected && state.backend.connected && state.backend.ready === false);
+}
+
 function setControls() {
   const active = state.thread && state.active.has(state.thread.id);
   const uncertain = state.thread && state.uncertain.has(state.thread.id);
-  const ready = state.connected && state.backend.connected && state.backend.ready !== false;
-  elements.send.disabled = !ready || state.sending || active || uncertain || state.processingAudio || Boolean(state.recording) || state.recordStarting || state.importing;
-  elements.send.textContent = state.sending ? '提交中…' : !ready ? '先配置 API' : '发送 ↑';
+  const composer = resolveComposerState({
+    connected: state.connected, backendConnected: state.backend.connected, backendReady: state.backend.ready,
+    sending: state.sending, active: Boolean(active), uncertain: Boolean(uncertain),
+    processingAudio: state.processingAudio, recording: Boolean(state.recording),
+    recordStarting: state.recordStarting, importing: state.importing,
+  });
+  elements.send.disabled = composer.disabled;
+  elements.send.setAttribute('aria-busy', String(state.sending));
+  elements.connection.classList.toggle('online', composer.ready);
+  elements['settings-toggle'].title = elements.connection.textContent;
+  elements['welcome-actions'].hidden = !composer.needsApiConfig;
+  elements['welcome-title'].textContent = composer.ready ? '已连接 · ' + (elements.model.value || state.api?.model || state.backend.label) : '桌面待命';
+  elements['welcome-hint'].textContent = composer.ready ? '试试对我说“挥挥手”或“跳一下”。'
+    : composer.needsApiConfig ? '先选一个模型，再叫我挥挥手。' : '可在项目页刷新连接。';
+  for (const id of ['quick-cn', 'quick-relay']) elements[id].disabled = composer.disabled;
+  elements['settings-toggle'].disabled = !state.api;
+  elements.send.textContent = composer.label;
+  elements.send.dataset.action = composer.mode;
+  elements.send.title = composer.title;
+  elements.activity.textContent = composer.activityText;
   elements.stop.hidden = !active;
   elements.draft.disabled = !state.connected;
   for (const id of ['project', 'new-chat', 'search', 'folder']) elements[id].disabled = !state.connected || state.sending || state.processingAudio || Boolean(state.recording) || state.recordStarting || state.importing;
   for (const id of ['images', 'audio-file']) elements[id].disabled = !state.connected || state.sending || state.processingAudio || Boolean(state.recording) || state.recordStarting || state.importing;
-  elements.model.disabled = !ready || state.sending || state.processingAudio || Boolean(state.recording) || state.recordStarting || state.importing;
+  elements.model.disabled = !composer.ready || state.sending || state.processingAudio || Boolean(state.recording) || state.recordStarting || state.importing;
   elements.record.disabled = !state.connected || state.sending || state.processingAudio || state.recordStarting || state.importing;
-  elements.record.textContent = state.recording ? '■ 结束录音' : '● 录音';
+  elements['record-text'].textContent = state.recording ? '结束录音' : '录音';
   elements.record.classList.toggle('recording', Boolean(state.recording));
-  elements.activity.textContent = state.processingAudio ? '正在本机转写语音，请稍候…'
-    : state.recording ? '录音中，结束后可修改识别文字（最长 2 分钟）'
-      : uncertain ? '发送结果不明，请点击刷新核实记录'
-        : active ? '正在处理…' : ready ? 'Enter 发送 · Shift+Enter 换行 · 记忆保存在本机'
-          : state.connected ? '先在“API 与设置”中填写 API Key 和模型' : '本地面板未就绪，请刷新重试';
 }
 
 function renderThreads() {
@@ -136,9 +201,10 @@ async function loadThreads(append = false) {
 
 function renderHeading() {
   const project = state.projects.find((item) => item.id === state.projectId);
-  elements.title.textContent = state.thread?.name || state.thread?.preview?.slice(0, 70) || '随手聊两句';
+  elements.title.textContent = state.thread?.name || state.thread?.preview?.slice(0, 70) || 'Zenbot';
   elements.workspace.textContent = state.thread?.cwd || project?.roots?.[0]?.path || state.cwd || state.defaultCwd;
   elements.workspace.title = elements.workspace.textContent;
+  elements.workspace.textContent = elements.workspace.title.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ');
 }
 
 async function newChat({ projectId = state.projectId, cwd = state.cwd } = {}) {
@@ -177,7 +243,10 @@ async function openThread(thread, refresh = false) {
     else state.active.delete(thread.id);
     state.uncertain.delete(thread.id);
     renderHeading(); renderMessages(); setControls();
-    if (!refresh) elements.conversation.scrollTop = elements.conversation.scrollHeight;
+    if (!refresh) {
+      if (state.view === 'projects') navigate('chat', 'draft');
+      elements.conversation.scrollTop = elements.conversation.scrollHeight;
+    }
   } catch (error) {
     if (version === state.readVersion) { showError(error); setControls(); }
   }
@@ -193,6 +262,7 @@ function renderItem(item) {
   if (['userMessage', 'agentMessage', 'plan'].includes(item.type)) {
     const message = node('article', `message ${item.type === 'userMessage' ? 'user' : 'agent'}`);
     if (item.id) message.dataset.itemId = item.id;
+    message.dataset.pfFold = item.type === 'userMessage' ? 'bubble-right' : 'bubble-left';
     const role = node('div', 'role', item.type === 'userMessage' ? '你' : item.type === 'plan' ? '执行计划' : '助手');
     const content = node('div', 'content', itemText(item));
     if (item.type !== 'userMessage') {
@@ -232,6 +302,7 @@ function renderItem(item) {
 function renderMessages() {
   const nearBottom = elements.conversation.scrollHeight - elements.conversation.scrollTop - elements.conversation.clientHeight < 100;
   const expanded = new Set([...elements.messages.querySelectorAll('details[open]')].map((entry) => entry.dataset.itemId));
+  for (const item of elements.messages.children) folded.unmount(item);
   elements.messages.replaceChildren();
   renderedNodes.clear();
   pendingLivePatches.clear();
@@ -245,7 +316,7 @@ function renderMessages() {
     const turn = turns.get(live.turnId);
     turn.items = [...turn.items.filter((item) => item.id !== live.item.id), live.item];
   }
-  let count = 0;
+  let count = 0, bubble = 0;
   for (const turn of turns.values()) {
     const ordered = turn.items.slice().sort((left, right) => {
       if (left.type === 'userMessage' && right.type !== 'userMessage') return -1;
@@ -256,6 +327,7 @@ function renderMessages() {
       const rendered = renderItem(item);
       if (rendered) {
         if (expanded.has(item.id)) rendered.element.open = true;
+        if (rendered.element.dataset.pfFold) rendered.element.dataset.pfFoldVariant = String(bubble++ % 3);
         elements.messages.append(rendered.element);
         if (item.id) renderedNodes.set(item.id, rendered.record);
         count++;
@@ -265,6 +337,7 @@ function renderMessages() {
       elements.messages.append(node('p', 'turn-state', turn.error?.message || (turn.status === 'interrupted' ? '任务已停止' : '任务失败')));
     }
   }
+  folded.mount(elements.messages);
   elements.welcome.hidden = count > 0;
   elements.older.hidden = !history.nextCursor;
   if (nearBottom) elements.conversation.scrollTop = elements.conversation.scrollHeight;
@@ -350,7 +423,8 @@ async function addImages(files) {
 async function sendMessage(event) {
   event.preventDefault();
   if (elements.send.disabled) return;
-  if (state.backend.ready === false) { showError(new Error('请先在“API 与设置”中保存 API Key 和模型')); return; }
+  if (needsApiConfig()) { openApiSettings('send'); return; }
+  if (!isBackendReady()) return;
   saveDraft();
   let draft = currentDraft();
   if (!draft.text.trim() && !draft.attachments.length) { elements.draft.focus(); return; }
@@ -397,6 +471,7 @@ async function sendMessage(event) {
 
 function renderRequests() {
   const draftAnswers = new Map([...elements.requests.querySelectorAll('form')].map((form) => [form.dataset.requestId, [...new FormData(form)]]));
+  for (const card of elements.requests.children) folded.unmount(card);
   elements.requests.replaceChildren(); elements['pending-links'].replaceChildren();
   let visible = 0;
   for (const request of state.requests.values()) {
@@ -413,6 +488,7 @@ function renderRequests() {
     }
     visible++;
     const card = node('form', 'request-card');
+    card.dataset.pfFold = 'panel';
     card.dataset.requestId = request.id;
     const errorLabel = node('p', 'request-error'); errorLabel.setAttribute('role', 'alert');
     const submitAnswer = async (payload) => {
@@ -474,11 +550,12 @@ function renderRequests() {
     card.append(errorLabel); elements.requests.append(card);
   }
   elements.requests.hidden = visible === 0;
+  folded.mount(elements.requests);
 }
 
 function receive(message) {
   const { method, params = {} } = message;
-  if (method === 'ui/hidden') { if (state.recording?.state === 'recording') state.recording.stop(); return; }
+  if (method === 'ui/hidden') { revealKey(false); if (state.recording?.state === 'recording') state.recording.stop(); return; }
   if (method === 'connection/lost') {
     state.backend.connected = false;
     for (const threadId of state.active.keys()) state.uncertain.add(threadId);
@@ -596,20 +673,96 @@ function showApiStatus(message, tone = '') {
   elements['api-status'].className = `muted${tone ? ` ${tone}` : ''}`;
 }
 
-function renderApiSettings(api) {
-  state.api = api;
-  state.apiPresets = Array.isArray(api?.presets) ? api.presets : state.apiPresets;
-  elements['api-preset'].replaceChildren();
-  for (const preset of state.apiPresets) elements['api-preset'].add(new Option(preset.label, preset.id));
-  if (api?.preset) elements['api-preset'].value = api.preset;
-  elements['api-base'].value = api?.baseUrl ?? '';
-  elements['api-model'].value = api?.model ?? '';
-  elements['api-key'].value = '';
-  elements['api-key'].placeholder = api?.hasApiKey ? '已保存，留空不修改' : '输入 API Key';
-  const preset = apiPreset(elements['api-preset'].value) ?? state.apiPresets[0];
-  elements['api-models'].replaceChildren();
-  for (const model of preset?.models ?? []) elements['api-models'].append(new Option(model, model));
-  showApiStatus(api?.hasApiKey ? `已保存 ${api.model} 的 Key；发送时才会联网。` : '尚未保存 API Key；对话历史仍会保存在本机。', api?.hasApiKey ? 'ok' : '');
+const presetSelect = elements['api-preset'];
+const protocolSelect = elements['api-protocol'];
+const baseInput = elements['api-base'];
+const keyInput = elements['api-key'];
+const modelInput = elements['api-model'];
+const fetchButton = elements['fetch-models'];
+let keyOrigin = '';
+
+function revealKey(visible) {
+  keyInput.type = visible ? 'text' : 'password';
+  elements['key-visible'].setAttribute('aria-pressed', String(visible));
+  elements['key-visible'].setAttribute('aria-label', visible ? '隐藏密钥' : '显示密钥');
+}
+
+function setCandidates(models) {
+  elements['api-models'].replaceChildren(...models.map(model => new Option(model, model)));
+}
+
+function invalidateRequests() {
+  ++state.modelsFetchVersion;
+  for (const button of [fetchButton, elements['api-test']]) {
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+  }
+  showApiStatus('');
+}
+
+function previewAddress(commit = false) {
+  const preset = apiPreset(presetSelect.value);
+  const result = normalizeRelayBaseUrl(baseInput.value, protocolSelect.value, { autoAppendPath: preset?.protocolEditable });
+  if (commit && result.ok) baseInput.value = result.baseUrl;
+  const empty = !commit && !baseInput.value.trim();
+  const invalid = !empty && !result.ok;
+  baseInput.placeholder = preset?.protocolEditable
+    ? '例如 https://你的站点域名（自动补 ' + (protocolSelect.value === 'gemini' ? '/v1beta' : '/v1') + '）'
+    : '填写 API 地址';
+  elements['api-base-reset'].hidden = !canResetBaseUrl(preset, baseInput.value);
+  baseInput.setAttribute('aria-invalid', String(invalid));
+  elements.endpoint.textContent = empty ? '粘贴你的站点地址后自动预览请求端点' : result.previewEndpoint || result.error;
+  elements.endpoint.classList.toggle('bad', invalid);
+  const inherit = state.api?.hasApiKey && state.api.preset === presetSelect.value && state.api.baseUrl === result.baseUrl;
+  const local = result.ok && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(result.baseUrl).hostname);
+  keyInput.placeholder = inherit ? '已保存，留空沿用' : local && preset?.group === 'relay' ? '本机地址可留空' : '粘贴 API Key';
+  elements['api-temperature'].max = protocolSelect.value === 'anthropic' ? '1' : '2';
+  return result;
+}
+
+function selectPreset(id, saved = state.api?.preset === id ? state.api : null) {
+  const preset = apiPreset(id);
+  if (!preset) return;
+  invalidateRequests();
+  presetSelect.value = id;
+  protocolSelect.disabled = !preset.protocolEditable;
+  protocolSelect.value = saved?.protocol || preset.protocol;
+  const guide = guideFor(preset);
+  baseInput.value = preset.protocolEditable && (!saved?.baseUrl || isPlaceholderBaseUrl(saved.baseUrl))
+    ? '' : saved?.baseUrl || guide.defaultBaseUrl;
+  modelInput.value = saved?.model || preset.defaultModel;
+  keyInput.value = '';
+  keyOrigin = '';
+  revealKey(false);
+  setCandidates(preset.models);
+  elements['guide-text'].textContent = guide.text;
+  elements['guide-details'].open = false;
+  elements['guide-steps'].replaceChildren(...guide.steps.map(step => node('li', '', step.replace(/^\d+\.\s*/, ''))));
+  elements['guide-key-hint'].textContent = guide.keyHint;
+  elements['get-key'].hidden = !guide.url;
+  elements['get-key'].textContent = guide.action;
+  for (const button of elements.shortcuts.children) {
+    button.setAttribute('aria-pressed', String(button.dataset.preset === (preset.aliasOf || id)));
+  }
+  previewAddress();
+}
+
+function renderApiSettings(config) {
+  state.api = config;
+  state.apiPresets = config.presets;
+  presetSelect.replaceChildren();
+  for (const group of groupPresets(config.presets)) {
+    const section = node('optgroup');
+    section.label = group.label;
+    for (const entry of group.items) section.append(new Option(entry.label, entry.id));
+    presetSelect.append(section);
+  }
+  const current = apiPreset(config.preset);
+  if (current?.aliasOf) presetSelect.add(new Option(current.label, current.id));
+  elements['api-prompt'].value = config.systemPrompt || '';
+  elements['api-temperature'].value = config.temperature ?? .7;
+  elements['api-tokens'].value = config.maxTokens ?? 2048;
+  selectPreset(current?.id ?? 'custom', config);
 }
 
 async function bootstrap() {
@@ -632,7 +785,12 @@ async function bootstrap() {
     elements.model.replaceChildren(new Option('沿用 API 设置', ''));
     for (const model of state.models.filter((entry) => !entry.hidden)) elements.model.add(new Option(model.displayName, model.model));
     elements.model.value = previousModel;
-    renderApiSettings(result.api);
+    if (!sceneTouched && result.chatScene) {
+      applyScene(result.chatScene);
+      rememberScene(scenePicker.value);
+    }
+    restoreMute(result.muted);
+    if (!state.apiBusy && (!state.api || state.view !== 'settings')) renderApiSettings(result.api);
     elements.pin.checked = result.pinned; elements.startup.checked = result.startup;
     elements.connection.textContent = state.backend.label; elements.connection.className = state.backend.connected ? 'online' : '';
     if (typeof result.petScale === 'number') elements['pet-scale'].textContent = `${Math.round(result.petScale * 100)}%`;
@@ -650,7 +808,7 @@ async function bootstrap() {
 
 elements.composer.addEventListener('submit', (event) => { void sendMessage(event); });
 elements.draft.addEventListener('input', saveDraft);
-elements.model.addEventListener('change', saveDraft);
+elements.model.addEventListener('change', () => { saveDraft(); setControls(); });
 elements.draft.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault(); if (!elements.send.disabled) elements.composer.requestSubmit();
@@ -658,7 +816,7 @@ elements.draft.addEventListener('keydown', (event) => {
 });
 elements['new-chat'].addEventListener('click', () => {
   clearError();
-  void newChat().then(() => setDrawer(false, 'draft'));
+  void newChat().then(() => navigate('chat', 'draft'));
 });
 elements.project.addEventListener('change', async () => {
   state.threads = []; state.threadCursor = null;
@@ -738,22 +896,46 @@ for (const [id, name] of [['pin', 'pinned'], ['startup', 'startup']]) elements[i
   catch (error) { elements[id].checked = previous; showError(error); }
   finally { elements[id].disabled = false; }
 });
-function setDrawer(open, focusTarget = open ? 'search' : 'toggle') {
-  elements.browser.hidden = !open;
-  elements['browse-toggle'].setAttribute('aria-expanded', String(open));
-  for (const element of [
-    elements.conversation,
-    elements.requests,
-    elements.composer,
-    document.querySelector('.toolbar'),
-    document.querySelector('.project-bar'),
-  ]) {
-    if (!element) continue;
-    element.inert = open;
-  }
-  if (open) elements['workspace-search'].focus();
-  else if (focusTarget === 'draft') elements.draft.focus();
-  else elements['browse-toggle'].focus();
+const transition = createTransition(elements.panel, elements['pixel-mask']);
+const restoreMute = installButtonSound(elements.mute, muted => {
+  void api.settings({ muted }).catch(showError);
+});
+const views = { chat: elements['view-chat'], projects: elements.browser, settings: elements['view-settings'] };
+
+function navigate(view, focusId, returnFocus = 'draft') {
+  if (state.view === view || elements.panel.inert) return;
+  if (state.view === 'chat') saveDraft();
+  if (state.view === 'settings') revealKey(false);
+  void transition(() => {
+    state.view = view;
+    state.returnFocus = returnFocus;
+    for (const panel of Object.values(views)) {
+      panel.hidden = panel.inert = panel !== views[view];
+    }
+    for (const button of elements.tabs.children) {
+      if (button.getAttribute('aria-controls') === views[view].id) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    }
+    if (view === 'settings') elements['settings-scroll'].scrollTop = 0;
+  }, () => {
+    folded.refresh(views[view]);
+    const target = elements[focusId];
+    (target.disabled || !target.getClientRects().length ? elements.tabs.querySelector('[aria-current]') : target).focus();
+  }).catch(showError);
+}
+
+function returnToChat() {
+  const id = state.returnFocus;
+  navigate('chat', isBackendReady() && ['send', 'quick-cn', 'quick-relay'].includes(id) ? 'draft' : id);
+}
+
+function openApiSettings(source = 'settings-toggle', presetId) {
+  if (elements.panel.inert || state.view === 'settings' || state.apiBusy) return;
+  clearError();
+  if (presetId && presetId !== elements['api-preset'].value) selectPreset(presetId);
+  const target = presetId === 'relay' ? 'api-base'
+    : source === 'settings-toggle' || state.api?.hasApiKey ? 'api-preset' : 'api-key';
+  navigate('settings', target, source);
 }
 
 async function useWorkspace(directory) {
@@ -768,37 +950,23 @@ async function useWorkspace(directory) {
     state.importing = false;
     await newChat({ projectId: item.id, cwd: item.roots[0].path });
     state.threads = []; state.threadCursor = null;
-    await loadThreads(); setDrawer(false, 'draft');
+    await loadThreads(); navigate('chat', 'draft');
   } catch (error) { showError(error); }
   finally { state.importing = false; setControls(); renderThreads(); }
 }
 
-elements['browse-toggle'].addEventListener('click', () => setDrawer(elements.browser.hidden));
-elements['browse-close'].addEventListener('click', () => setDrawer(false));
-elements.close.addEventListener('click', () => { saveDraft(); void api.hide().catch(showError); });
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Tab' && !elements.browser.hidden) {
-    const focusable = [...elements.browser.querySelectorAll(
-      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary',
-    )].filter((element) => element.getClientRects().length > 0);
-    if (!focusable.length) {
-      event.preventDefault();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable.at(-1);
-    if (event.shiftKey && (document.activeElement === first || !elements.browser.contains(document.activeElement))) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-  if (event.key === 'Escape') {
-    if (!elements.browser.hidden) setDrawer(false);
-    else { saveDraft(); void api.hide().catch(showError); }
-  }
+elements['chat-toggle'].addEventListener('click', () => navigate('chat', 'draft'));
+elements['browse-toggle'].addEventListener('click', () => navigate('projects', 'workspace-search', 'browse-toggle'));
+elements['settings-toggle'].addEventListener('click', () => openApiSettings());
+elements['quick-cn'].addEventListener('click', () => openApiSettings('quick-cn', 'deepseek'));
+elements['quick-relay'].addEventListener('click', () => openApiSettings('quick-relay', 'relay'));
+elements['browse-close'].addEventListener('click', returnToChat);
+elements['settings-close'].addEventListener('click', returnToChat);
+elements.close.addEventListener('click', () => { saveDraft(); revealKey(false); void api.hide().catch(showError); });
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.isComposing || elements.panel.inert) return;
+  if (state.view !== 'chat') returnToChat();
+  else { saveDraft(); void api.hide().catch(showError); }
 });
 let workspaceSearchTimer;
 elements['workspace-search'].addEventListener('input', () => {
@@ -813,64 +981,151 @@ elements['workspace-search'].addEventListener('input', () => {
       if (!results.length) elements['workspace-results'].append(node('p', 'muted', '附近未找到，可点“浏览”选择其他文件夹。'));
       for (const item of results) {
         const button = node('button', 'workspace-result', item.name);
-        button.append(node('small', '', item.roots[0].path));
+        button.title = item.roots[0].path;
+        const parts = button.title.split(/[\\/]/).filter(Boolean);
+        button.append(node('small', '', parts.length > 2 ? '… / ' + parts.slice(-2).join(' / ') : button.title));
         button.addEventListener('click', () => { void useWorkspace(item.roots[0].path); });
         elements['workspace-results'].append(button);
       }
     } catch (error) { if (version === state.workspaceSearchVersion) { elements['workspace-results'].replaceChildren(); showError(error); } }
   }, 180);
 });
-elements['api-preset'].addEventListener('change', () => {
-  const preset = apiPreset(elements['api-preset'].value);
-  if (!preset) return;
-  elements['api-base'].value = preset.baseUrl ?? '';
-  elements['api-model'].value = preset.defaultModel ?? '';
-  elements['api-models'].replaceChildren();
-  for (const model of preset.models ?? []) elements['api-models'].append(new Option(model, model));
-  showApiStatus(`已选择 ${preset.label}，点“保存”后生效。`);
+presetSelect.addEventListener('change', () => selectPreset(presetSelect.value));
+for (const shortcut of elements.shortcuts.children) {
+  shortcut.addEventListener('click', () => {
+    if (shortcut.dataset.preset !== presetSelect.value) selectPreset(shortcut.dataset.preset);
+  });
+}
+elements['guide-details'].addEventListener('toggle', () => folded.refresh(elements.guide));
+elements['api-base-reset'].addEventListener('click', () => {
+  const preset = apiPreset(presetSelect.value);
+  if (!canResetBaseUrl(preset, baseInput.value)) return;
+  invalidateRequests();
+  baseInput.value = preset.baseUrl;
+  setCandidates(preset.models);
+  previewAddress();
+  baseInput.focus();
 });
+elements['get-key'].addEventListener('click', () => {
+  const url = apiPreset(presetSelect.value)?.keyUrl;
+  if (url) void api['open-external']({ url }).catch(() => showApiStatus('未能打开服务商页面', 'bad'));
+});
+elements['key-visible'].addEventListener('click', () => revealKey(keyInput.type === 'password'));
+baseInput.addEventListener('input', () => {
+  invalidateRequests();
+  setCandidates(apiPreset(presetSelect.value).models);
+  previewAddress();
+});
+baseInput.addEventListener('blur', () => previewAddress(Boolean(baseInput.value.trim())));
+protocolSelect.addEventListener('change', () => {
+  invalidateRequests();
+  const result = previewAddress(Boolean(baseInput.value.trim()));
+  if (result.ok && /^\/v1(beta)?$/.test(new URL(result.baseUrl).pathname)) {
+    baseInput.value = new URL(result.baseUrl).origin;
+    previewAddress(true);
+  }
+  setCandidates(apiPreset(presetSelect.value).models);
+});
+keyInput.addEventListener('input', () => {
+  invalidateRequests();
+  const address = previewAddress();
+  keyOrigin = keyInput.value.trim() && address.ok ? new URL(address.baseUrl).origin : '';
+});
+for (const field of [modelInput, elements['api-temperature'], elements['api-tokens'], elements['api-prompt']]) {
+  field.addEventListener('input', invalidateRequests);
+}
+
 function apiFormPayload() {
-  const preset = apiPreset(elements['api-preset'].value);
-  if (!preset) throw new Error('请选择服务商');
+  const address = previewAddress(true);
+  if (!address.ok) {
+    baseInput.focus();
+    throw new Error(address.error);
+  }
+  if (keyInput.value.trim()) {
+    const origin = new URL(address.baseUrl).origin;
+    if (keyOrigin && origin !== keyOrigin) {
+      keyInput.focus();
+      throw new Error('站点已更改，请重新填写对应密钥');
+    }
+    keyOrigin = origin;
+  }
+  const temp = elements['api-temperature'], tokens = elements['api-tokens'];
+  if (!temp.value || !temp.validity.valid) throw new Error('温度应在 0 到 ' + temp.max + ' 之间');
+  if (!tokens.value || !tokens.validity.valid) throw new Error('最大输出词元应为 1 到 32768 之间的整数');
   const payload = {
-    preset: preset.id,
-    protocol: preset.protocol,
-    baseUrl: elements['api-base'].value.trim(),
-    model: elements['api-model'].value.trim(),
+    preset: presetSelect.value, protocol: protocolSelect.value, baseUrl: address.baseUrl,
+    model: modelInput.value.trim(), systemPrompt: elements['api-prompt'].value,
+    temperature: temp.valueAsNumber, maxTokens: tokens.valueAsNumber,
   };
-  const apiKey = elements['api-key'].value.trim();
-  if (apiKey) payload.apiKey = apiKey;
+  if (keyInput.value.trim()) payload.apiKey = keyInput.value.trim();
   return payload;
 }
-elements['api-save'].addEventListener('click', async () => {
-  if (state.apiBusy || state.sending || state.recording || state.processingAudio || state.importing) return;
-  state.apiBusy = true; elements['api-save'].disabled = true; elements['api-test'].disabled = true;
+
+async function queryApi(list) {
+  const button = list ? fetchButton : elements['api-test'];
+  if (state.apiBusy || button.disabled) return;
+  invalidateRequests();
+  const version = state.modelsFetchVersion;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  showApiStatus(list ? '正在拉取模型…' : '正在检查连接…');
   try {
-    const payload = apiFormPayload();
+    const result = await api[list ? 'api-models' : 'api-test'](apiFormPayload());
+    if (version !== state.modelsFetchVersion) return;
+    if (list && result.ok && result.models.length) {
+      setCandidates(result.models);
+      modelInput.focus();
+      modelInput.select();
+    }
+    showApiStatus(result.message, result.ok ? 'ok' : 'bad');
+  } catch (error) {
+    if (version === state.modelsFetchVersion) showApiStatus(error.message, 'bad');
+  } finally {
+    if (version === state.modelsFetchVersion) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
+  }
+}
+fetchButton.addEventListener('click', () => void queryApi(true));
+elements['api-test'].addEventListener('click', () => void queryApi(false));
+
+elements['api-save'].addEventListener('click', async () => {
+  if (state.apiBusy || state.sending || state.recording || state.processingAudio || state.importing) {
+    showApiStatus('请等待当前操作结束再保存', 'bad');
+    return;
+  }
+  let payload;
+  try {
+    payload = apiFormPayload();
+    if (!payload.model) throw new Error('请填写模型名称');
+  } catch (error) { showApiStatus(error.message, 'bad'); return; }
+  state.apiBusy = true;
+  invalidateRequests();
+  elements['settings-scroll'].inert = true;
+  elements['api-save'].disabled = elements['api-test'].disabled = true;
+  elements['api-save'].setAttribute('aria-busy', 'true');
+  showApiStatus('正在保存…');
+  try {
     const result = await api['api-settings'](payload);
     state.backend = result.backend;
     renderApiSettings(result.api);
     state.models = result.models;
     const previousModel = elements.model.value;
     elements.model.replaceChildren(new Option('沿用 API 设置', ''));
-    for (const model of state.models.filter((entry) => !entry.hidden)) elements.model.add(new Option(model.displayName, model.model));
+    for (const model of state.models.filter(entry => !entry.hidden)) elements.model.add(new Option(model.displayName, model.model));
     elements.model.value = previousModel;
+    if (elements.model.selectedIndex < 0) elements.model.value = '';
     elements.connection.textContent = state.backend.label;
-    elements.connection.className = state.backend.connected ? 'online' : '';
     setControls();
-    showApiStatus(result.backend.ready ? `已保存，可发送。当前模型：${result.api.model}` : '已保存，但尚未填写 API Key。', result.backend.ready ? 'ok' : 'bad');
-  } catch (error) { showApiStatus(error.message, 'bad'); showError(error); }
-  finally { state.apiBusy = false; elements['api-save'].disabled = false; elements['api-test'].disabled = false; }
-});
-elements['api-test'].addEventListener('click', async () => {
-  if (state.apiBusy || state.sending) return;
-  state.apiBusy = true; elements['api-save'].disabled = true; elements['api-test'].disabled = true;
-  showApiStatus('正在用当前表单检查 API 连接…');
-  try {
-    const result = await api['api-test'](apiFormPayload());
-    showApiStatus(result.message ?? (result.ok ? '连接可用' : '连接失败'), result.ok ? 'ok' : 'bad');
-  } catch (error) { showApiStatus(error.message, 'bad'); showError(error); }
-  finally { state.apiBusy = false; elements['api-save'].disabled = false; elements['api-test'].disabled = false; }
+    showApiStatus(result.backend.ready ? '配置已保存，返回对话即可发送' : '配置已保存，请补充 API Key', result.backend.ready ? 'ok' : 'bad');
+  } catch (error) { showApiStatus(error.message, 'bad'); }
+  finally {
+    state.apiBusy = false;
+    elements['settings-scroll'].inert = false;
+    elements['api-save'].disabled = elements['api-test'].disabled = false;
+    elements['api-save'].removeAttribute('aria-busy');
+  }
 });
 elements['memory-clear'].addEventListener('click', async () => {
   if (state.sending || state.recording || state.processingAudio || state.importing) return;
@@ -889,4 +1144,5 @@ for (const [id, value] of [['pet-smaller', { delta: -0.1 }], ['pet-larger', { de
 });
 window.pet.onScale((scale) => { elements['pet-scale'].textContent = `${Math.round(scale * 100)}%`; });
 api.onEvent(receive);
+setControls();
 void bootstrap();

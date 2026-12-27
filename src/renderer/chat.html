@@ -1,61 +1,159 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Zenbot · 袖珍聊天</title><link rel="stylesheet" href="./chat.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zenbot · 袖珍聊天</title>
+  <link rel="stylesheet" href="./chat.css">
 </head>
 <body>
-  <main>
-    <header class="toolbar">
-      <span class="brand-mark" aria-hidden="true">Z</span>
-      <div class="heading"><h1 id="title">随手聊两句</h1><p id="workspace">本地项目</p></div>
-      <div class="scale-controls" aria-label="人物大小"><button id="pet-smaller" title="缩小人物">−</button><button id="pet-scale" title="恢复默认大小">70%</button><button id="pet-larger" title="放大人物">＋</button></div>
-      <button id="close" class="icon-button" aria-label="收起聊天" title="收起聊天">×</button>
-    </header>
-    <div class="project-bar"><button id="browse-toggle" aria-expanded="false" aria-controls="browser">☰ 项目 / 对话</button><span id="connection" role="status">本地准备中</span></div>
-    <div id="error" role="alert" hidden></div>
-    <section class="conversation" id="conversation" aria-label="聊天记录" tabindex="0">
-      <button id="older" hidden>更早消息</button>
-      <div id="welcome"><h2>我在这里。</h2><p>选个项目，写下想法，<br>也可以粘贴或拖入图片。</p><small>会话未连接时，输入留在本地。</small></div>
+<main id="panel">
+  <header class="toolbar">
+    <svg viewBox="0 0 40 40" class="mark" role="img" aria-labelledby="zenbot-dark-title zenbot-dark-desc">
+      <title id="zenbot-dark-title">Zenbot</title><desc id="zenbot-dark-desc">折角 Z 徽标</desc>
+      <path fill="var(--pf-border)" d="M6 5 39 1 34 36 1 39Z"/>
+      <path fill="var(--pf-primary)" d="M8 7 36 4 30 32 4 35Z"/>
+      <path fill="var(--pf-on-primary)" d="M12 11 31 9 29 14 16 25 27 23 25 28 7 30 9 25 22 15 11 16Z"/>
+    </svg>
+    <div class="heading"><h1 id="title">Zenbot</h1><p id="workspace">本地项目</p></div>
+    <div class="scale" aria-label="人物大小">
+      <button type="button" id="pet-smaller" title="缩小人物" class="pf-btn--ghost">−</button>
+      <button type="button" id="pet-scale" title="恢复默认大小" class="pf-btn--ghost">70%</button>
+      <button type="button" id="pet-larger" title="放大人物" class="pf-btn--ghost">＋</button>
+    </div>
+    <button type="button" id="mute" class="pf-btn--icon" aria-label="按钮音效"><svg class="glyph sound" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3z M17 8q4 4 0 8 M20 5q6 7 0 14"/></svg><svg class="glyph mute" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3z M16 9l6 6m0-6-6 6"/></svg></button>
+    <button type="button" id="close" class="pf-btn--icon" aria-label="收起聊天" title="收起聊天"><svg class="glyph close" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+  </header>
+  <nav id="tabs" aria-label="面板">
+    <button type="button" id="chat-toggle" aria-controls="view-chat" aria-current="page" class="pf-btn--ghost"><svg class="glyph chat" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v13H9l-6 4z M7 9h10M7 13h6"/></svg>对话</button>
+    <button type="button" id="browse-toggle" aria-controls="browser" class="pf-btn--ghost"><svg class="glyph projects" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6h8l2 2h10v12H2z M2 10h20"/></svg>项目</button>
+    <button type="button" id="settings-toggle" aria-controls="view-settings" class="pf-btn--ghost"><svg class="glyph settings" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 3v6m6-6v6M6 9h12v4a6 6 0 0 1-12 0z M12 19v3"/></svg>模型 API<span id="connection" role="status">准备中</span></button>
+  </nav>
+  <div id="error" role="alert" hidden></div>
+  <section id="view-chat" class="view" aria-label="对话">
+    <section id="conversation" aria-label="聊天记录" tabindex="0">
+      <button type="button" id="older" hidden class="pf-btn--ghost">更早消息</button>
+      <div id="welcome" data-pf-fold="panel">
+        <div class="cover">
+          <svg class="portrait" viewBox="0 0 142 146" width="142" height="146" aria-hidden="true">
+            <defs>
+              <pattern id="halftone" width="5" height="5" patternUnits="userSpaceOnUse">
+                <circle cx="2" cy="2" r="1" fill="var(--pf-surface)" opacity=".42"/>
+              </pattern>
+              <clipPath id="portrait-crop"><path d="M0 0H142V130L5 143Z"/></clipPath>
+            </defs>
+            <path fill="var(--pf-accent)" d="M4 49 110 19 92 57 141 30 116 120 7 143 28 95 1 109Z"/>
+            <path fill="url(#halftone)" d="M4 49 110 19 92 57 141 30 116 120 7 143 28 95 1 109Z"/>
+            <g clip-path="url(#portrait-crop)">
+              <image href="/characters/zenbot/motions/stand.png" width="142" height="180"/>
+            </g>
+            <path stroke="var(--pf-border)" stroke-width="2.4" d="M4 143 138 130"/>
+            <path fill="var(--pf-primary)" stroke="var(--pf-border)" stroke-width="1.6"
+              d="M19 18l2 10 10 3-10 3-2 10-3-10-10-3 10-3Z M123 81l3 11 10 3-10 3-3 11-3-11-10-3 10-3Z"/>
+          </svg>
+          <div class="intro">
+            <div class="headline" data-pf-fold="ribbon"><h2 id="welcome-title">桌面待命</h2></div>
+            <p id="welcome-hint">先选一个模型，再叫我挥挥手。</p>
+          </div>
+        </div>
+        <div class="row" id="welcome-actions">
+          <button type="button" id="quick-cn" class="pf-btn--secondary">国产模型快速接入</button>
+          <button type="button" id="quick-relay" class="pf-btn--secondary">个人 API 站</button>
+        </div>
+      </div>
       <div id="messages"></div>
     </section>
     <section id="requests" aria-label="需要你处理" hidden></section>
-    <form id="composer">
+    <form id="composer" data-pf-fold="panel" data-pf-fold-variant="1">
       <div id="attachments" aria-label="待发送图片"></div>
-      <label class="sr-only" for="draft">消息</label><textarea id="draft" rows="2" placeholder="写点什么…" disabled></textarea>
-      <div class="compose-controls"><button type="button" id="images" disabled>＋ 图片</button><button type="button" id="record" title="语音转成文字" disabled>● 录音</button><span class="control-spacer"></span><button type="button" id="stop" hidden>停止</button><button type="submit" id="send" class="primary" disabled>发送 ↑</button></div>
-      <p class="compose-help"><span id="activity" role="status">准备中…</span></p>
+      <textarea id="draft" rows="2" aria-label="消息" placeholder="写下想法，或粘贴图片…" disabled></textarea>
+      <div class="row">
+        <button type="button" id="images" disabled class="pf-btn--ghost"><svg class="glyph image" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v18H3z M3 17l5-5 4 4 4-6 5 6 M8 8h1"/></svg>图片</button>
+        <button type="button" id="record" disabled class="pf-btn--ghost"><svg class="glyph mic" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0M12 18v4"/></svg><span id="record-text">录音</span></button>
+        <button type="button" id="stop" class="pf-btn--danger" hidden>停止</button>
+        <button type="submit" id="send" class="pf-btn--primary" disabled>准备中…</button>
+      </div>
     </form>
-    <aside class="sidebar" id="browser" aria-label="项目和会话" hidden>
-      <div class="drawer-heading"><strong>项目与对话</strong><button id="browse-close" aria-label="返回聊天">返回 ›</button></div>
-      <label class="field-label" for="project">当前项目文件夹</label><select id="project" disabled><option value="">准备中…</option></select>
-      <div class="workspace-search"><label class="sr-only" for="workspace-search">搜索项目文件夹</label><input id="workspace-search" type="search" placeholder="搜索附近的项目文件夹…"><button id="folder" disabled>浏览</button></div>
-      <div id="workspace-results" aria-live="polite"></div>
-      <div class="chat-list-heading"><label class="sr-only" for="search">搜索聊天</label><input id="search" type="search" placeholder="搜索当前项目的对话…" disabled><button id="new-chat" disabled>＋ 新对话</button></div>
-      <nav id="threads" aria-label="聊天列表"></nav><button id="more-threads" hidden>更多对话</button><div id="pending-links"></div>
-      <details class="settings"><summary>API 与设置</summary>
-        <p class="muted">对话保存在本机；发送时才请求 API。</p>
-        <label class="field-label" for="api-preset">服务商</label>
-        <select id="api-preset"></select>
-        <label class="field-label" for="api-base">API 地址</label>
-        <input id="api-base" type="url" spellcheck="false" autocomplete="off">
-        <label class="field-label" for="api-key">API Key</label>
-        <input id="api-key" type="password" spellcheck="false" autocomplete="off" placeholder="留空则保留已保存的 Key">
-        <label class="field-label" for="api-model">模型</label>
-        <input id="api-model" type="text" list="api-models" spellcheck="false" autocomplete="off">
-        <datalist id="api-models"></datalist>
-        <div class="setting-actions"><button type="button" id="api-save" class="primary">保存</button><button type="button" id="api-test">测试连接</button></div>
-        <p id="api-status" class="muted" role="status"></p>
-        <div class="setting-row"><label><input type="checkbox" id="pin" checked>弹窗置顶</label><label><input type="checkbox" id="startup">开机启动</label></div>
-        <label class="field-label" for="model">本次对话模型（可选）</label>
-        <select id="model" disabled><option value="">沿用 API 设置</option></select>
-        <button type="button" id="audio-file">上传语音文件</button>
-        <button type="button" id="memory-clear">清空本地对话记忆</button>
+    <p id="activity" role="status">准备中…</p>
+  </section>
+  <section id="browser" class="view" aria-label="项目与对话" hidden inert>
+    <div class="row"><h2>项目与对话</h2><button type="button" id="browse-close" class="pf-btn--ghost">返回对话 ›</button></div>
+    <label for="project">当前项目</label>
+    <select id="project" disabled><option value="">准备中…</option></select>
+    <div class="row">
+      <input id="workspace-search" type="search" aria-label="搜索项目文件夹" placeholder="搜索附近的项目文件夹…">
+      <button type="button" id="folder" class="pf-btn--secondary" disabled>浏览</button>
+    </div>
+    <div id="workspace-results" aria-live="polite"></div>
+    <div class="row history">
+      <input id="search" type="search" aria-label="搜索聊天" placeholder="搜索项目内的对话…" disabled>
+      <button type="button" id="new-chat" class="pf-btn--primary" disabled>＋ 新对话</button>
+    </div>
+    <div id="threads" aria-label="聊天列表"></div>
+    <button type="button" id="more-threads" hidden class="pf-btn--ghost">更多对话</button><div id="pending-links"></div>
+    <footer class="row"><span>搜索最近项目及附近两层目录</span><button type="button" id="reconnect" class="pf-btn--ghost">刷新</button></footer>
+  </section>
+  <section id="view-settings" class="view" aria-label="模型与 API" hidden inert>
+    <div id="settings-scroll">
+      <div class="row" id="shortcuts">
+        <button type="button" data-preset="deepseek" class="pf-btn--ghost">DeepSeek</button><button type="button" data-preset="qwen" class="pf-btn--ghost">千问</button>
+        <button type="button" data-preset="moonshot" class="pf-btn--ghost">Kimi</button><button type="button" data-preset="doubao" class="pf-btn--ghost">豆包</button>
+        <button type="button" data-preset="relay" class="pf-btn--ghost">个人站</button>
+      </div>
+      <div class="row provider">
+        <select id="api-preset" aria-label="服务商"></select>
+        <select id="api-protocol" aria-label="协议">
+          <option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic</option><option value="gemini">Gemini</option>
+        </select>
+      </div>
+      <div id="guide" data-pf-fold="panel" data-pf-fold-variant="2">
+        <div class="row"><span id="guide-text"></span><button id="get-key" type="button" class="pf-btn--ghost">去获取 Key ↗</button></div>
+        <details id="guide-details">
+          <summary>查看配置步骤</summary>
+          <ol id="guide-steps"></ol>
+          <p id="guide-key-hint"></p>
+        </details>
+      </div>
+      <div class="row field">
+        <label for="api-base">地址</label>
+        <input id="api-base" type="url" spellcheck="false" autocomplete="off" aria-describedby="endpoint">
+        <button type="button" class="pf-btn--ghost" id="api-base-reset" hidden>恢复默认</button>
+      </div>
+      <p id="endpoint"></p>
+      <div class="row field"><label for="api-key">密钥</label><input id="api-key" type="password" spellcheck="false" autocomplete="off" placeholder="粘贴 API Key"><button type="button" id="key-visible" class="pf-btn--icon" aria-label="显示密钥" aria-pressed="false"><svg class="glyph eye" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12Q12 -2 22 12Q12 26 2 12Z M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0"/></svg></button></div>
+      <div class="row field"><label for="api-model">模型</label><input id="api-model" list="api-models" spellcheck="false" autocomplete="off" placeholder="模型 ID"><button type="button" id="fetch-models" class="pf-btn--secondary">拉取模型</button></div>
+      <datalist id="api-models"></datalist>
+      <details id="advanced">
+        <summary>高级参数</summary>
+        <label for="api-prompt">系统提示词</label>
+        <textarea id="api-prompt" rows="4" maxlength="50000" placeholder="留空使用桌宠默认提示词"></textarea>
+        <div class="row">
+          <label>温度<input type="number" id="api-temperature" min="0" max="2" step=".01"></label>
+          <label>最大输出词元<input type="number" id="api-tokens" min="1" max="32768" step="1"></label>
+        </div>
       </details>
-      <footer><span>搜索限最近项目及附近两层目录</span><button id="reconnect" title="刷新项目和当前会话">刷新</button></footer>
-    </aside>
-    <input id="audio-picker" class="sr-only" type="file" accept="audio/*" tabindex="-1">
-  </main>
-  <script type="module" src="./chat.js"></script>
+      <details id="local-settings">
+        <summary>窗口、语音与本机记忆</summary>
+        <label for="chat-scene">窗口配色</label>
+        <select id="chat-scene">
+          <option value="aurora">极光漫志</option>
+          <option value="reading">暖纸漫志</option>
+          <option value="studio">暗夜漫志</option>
+        </select>
+        <div class="row"><label><input type="checkbox" id="pin" checked>聊天置顶</label><label><input type="checkbox" id="startup">开机启动</label></div>
+        <label for="model">本次对话模型</label>
+        <select id="model" disabled><option value="">沿用 API 设置</option></select>
+        <div class="row"><button type="button" class="pf-btn--secondary" id="audio-file">上传语音文件</button><button type="button" class="pf-btn--danger" id="memory-clear">清空本地记忆</button></div>
+      </details>
+    </div>
+    <footer>
+      <p id="api-status" role="status"></p>
+      <div class="row"><button type="button" id="settings-close" class="pf-btn--ghost">返回 ›</button><button type="button" class="pf-btn--secondary" id="api-test">测试连接</button><button type="button" class="pf-btn--primary" id="api-save">保存配置</button></div>
+    </footer>
+  </section>
+  <input id="audio-picker" hidden type="file" accept="audio/*" tabindex="-1">
+</main>
+<div id="pixel-mask" aria-hidden="true" hidden></div>
+<script type="module" src="./chat.js"></script>
 </body>
 </html>

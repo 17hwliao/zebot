@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, screen, globalShortcut, Menu, Tray, nativeImage, dialog, session, safeStorage } from 'electron';
+import { app, BrowserWindow, ipcMain, screen, globalShortcut, Menu, Tray, nativeImage, dialog, session, shell, safeStorage } from 'electron';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -6,6 +6,7 @@ import { startStaticServer } from './server.js';
 import {
   loadConfig,
   normalizeCalibration,
+  normalizeChatScene,
   normalizeCharacterConfig,
   publicConfig,
   saveConfig,
@@ -32,6 +33,7 @@ import {
 } from './display-layout.js';
 import {
   API_PRESETS,
+  isAllowedExternalUrl,
   inheritedApiKey,
   normalizeApiConfig as normalizeProviderApiConfig,
   publicApiConfig,
@@ -135,18 +137,11 @@ function apiPayload() {
   try {
     safe = publicApiConfig(config.api);
   } catch {
-    safe = { ...config.api, apiKey: undefined, hasApiKey: Boolean(config.api?.apiKey) };
+    safe = publicConfig(config).api;
   }
   return {
     ...safe,
-    presets: API_PRESETS.map((preset) => ({
-      id: preset.id,
-      label: preset.label,
-      protocol: preset.protocol,
-      baseUrl: preset.baseUrl,
-      defaultModel: preset.defaultModel,
-      models: [...preset.models],
-    })),
+    presets: API_PRESETS,
   };
 }
 
@@ -806,7 +801,8 @@ function registerChat() {
   const handlers = {
     bootstrap: async () => ({ ...await chat.bootstrap(), defaultCwd: app.getAppPath(),
       petScale: config.window.petScale, startup: app.getLoginItemSettings(loginOptions).openAtLogin,
-      pinned: chatWindow?.isAlwaysOnTop() ?? true, api: apiPayload() }),
+      chatScene: config.window.chatScene,
+      pinned: chatWindow?.isAlwaysOnTop() ?? true, muted: config.window.chatMuted, api: apiPayload() }),
     connect: (payload) => chat.connect(payload),
     disconnect: () => chat.disconnect(),
     'api-settings': (patch) => queueConfigTask(async () => {
@@ -822,6 +818,12 @@ function registerChat() {
       return { ...result, api: apiPayload() };
     }),
     'api-test': (patch) => chat.testApi(patch),
+    'api-models': (patch) => chat.fetchApiModels(patch),
+    'open-external': async (payload) => {
+      const url = payload?.url;
+      if (!isAllowedExternalUrl(url)) throw new Error('不允许打开该外部链接');
+      await shell.openExternal(url);
+    },
     'memory-clear': () => chat.clearMemory(),
     'search-workspaces': ({ query }) => chat.workspaces.search(query),
     'use-workspace': ({ path: directory }) => chat.workspaces.use(directory),
@@ -864,12 +866,20 @@ function registerChat() {
     'import-attachment': (payload) => chat.importBytes(payload),
     'remove-attachment': ({ id }) => chat.removeAttachment(id),
     transcribe: ({ id }) => chat.transcribe(id),
-    settings: ({ pinned, startup }) => {
+    settings: async (payload) => {
+      const { pinned, startup, muted, chatScene } = payload && typeof payload === 'object' ? payload : {};
+      if (typeof muted === 'boolean' || typeof chatScene === 'string') await queueConfigTask(async () => {
+        const next = { ...config.window };
+        if (typeof muted === 'boolean') next.chatMuted = muted;
+        if (typeof chatScene === 'string') next.chatScene = normalizeChatScene(chatScene);
+        await persistConfig({ ...config, window: next });
+        config.window = next;
+      });
       if (typeof pinned === 'boolean') chatWindow?.setAlwaysOnTop(pinned);
       if (typeof startup === 'boolean') app.setLoginItemSettings({
         ...loginOptions, openAtLogin: startup, name: 'ZenbotCodexPet',
       });
-      return { pinned: chatWindow?.isAlwaysOnTop() ?? false, startup: app.getLoginItemSettings(loginOptions).openAtLogin };
+      return { chatScene: config.window.chatScene, pinned: chatWindow?.isAlwaysOnTop() ?? false, startup: app.getLoginItemSettings(loginOptions).openAtLogin };
     },
   };
   for (const [name, handler] of Object.entries(handlers)) ipcMain.handle(`companion:${name}`, async (event, payload = {}) => {

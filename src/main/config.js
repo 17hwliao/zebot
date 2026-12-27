@@ -1,3 +1,4 @@
+import { API_PRESETS, normalizedBaseUrl } from './api-provider.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -8,13 +9,15 @@ export const DEFAULT_CONFIG = {
   window: {
     height: 420,
     petScale: 0.7,
+    chatScene: 'aurora',
+    chatMuted: false,
   },
   api: {
-    preset: 'openai',
+    preset: 'deepseek',
     protocol: 'openai',
-    baseUrl: 'https://api.openai.com/v1',
+    baseUrl: 'https://api.deepseek.com/v1',
     apiKey: '',
-    model: 'gpt-4o-mini',
+    model: 'deepseek-chat',
     systemPrompt: '',
     temperature: 0.7,
     maxTokens: 2048,
@@ -62,32 +65,48 @@ function text(value, fallback, max = 4000) {
   return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : fallback;
 }
 
+export function normalizeChatScene(value) {
+  return ['aurora', 'reading', 'studio'].includes(value) ? value : 'aurora';
+}
+
+function normalizeWindow(value) {
+  const settings = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  return {
+    ...DEFAULT_CONFIG.window, ...settings,
+    petScale: normalizePetScale(settings.petScale),
+    chatScene: normalizeChatScene(settings.chatScene),
+    chatMuted: Boolean(settings.chatMuted),
+  };
+}
+
 export function normalizeApiConfig(value) {
   const api = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-  const protocol = ['openai', 'anthropic', 'gemini'].includes(api.protocol) ? api.protocol : 'openai';
-  const preset = text(api.preset, 'openai', 64).toLowerCase();
-  let baseUrl = text(api.baseUrl, DEFAULT_CONFIG.api.baseUrl, 2048);
+  const id = text(api.preset, DEFAULT_CONFIG.api.preset, 64).toLowerCase();
+  const defaults = API_PRESETS.find(entry => entry.id === id);
+  const preset = defaults?.id ?? DEFAULT_CONFIG.api.preset;
+  const protocol = ['openai', 'anthropic', 'gemini'].includes(api.protocol) ? api.protocol : defaults?.protocol ?? 'openai';
+  let baseUrl = defaults?.baseUrl ?? DEFAULT_CONFIG.api.baseUrl;
+  let invalidAddress = !defaults;
   try {
-    const parsed = new URL(baseUrl);
-    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('invalid');
-    baseUrl = parsed.toString().replace(/\/+$/, '');
+    if (defaults && api.baseUrl !== undefined) baseUrl = normalizedBaseUrl(api.baseUrl);
+    if (new URL(baseUrl).hostname === 'api.example.com') invalidAddress = true;
   } catch {
-    baseUrl = DEFAULT_CONFIG.api.baseUrl;
+    invalidAddress = true;
   }
-  const temperature = Math.max(0, Math.min(2, finite(api.temperature, 0.7)));
+  const temperature = Math.max(0, Math.min(protocol === 'anthropic' ? 1 : 2, finite(api.temperature, 0.7)));
   const maxTokens = Math.round(Math.max(1, Math.min(32768, finite(api.maxTokens, 2048))));
   const timeoutMs = Math.round(Math.max(5000, Math.min(300000, finite(api.timeoutMs, 90000))));
-  const keyEncrypted = typeof api.keyEncrypted === 'string'
-    ? api.keyEncrypted.slice(0, 20000)
+  const keyEncrypted = !invalidAddress && typeof api.keyEncrypted === 'string'
+    ? api.keyEncrypted
     : '';
   return {
-    preset: /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(preset) ? preset : 'openai',
+    preset,
     protocol,
     baseUrl,
-    apiKey: typeof api.apiKey === 'string' ? api.apiKey.slice(0, 10000) : '',
+    apiKey: !invalidAddress && typeof api.apiKey === 'string' ? api.apiKey.slice(0, 16384) : '',
     ...(keyEncrypted ? { keyEncrypted } : {}),
-    model: text(api.model, DEFAULT_CONFIG.api.model, 200),
-    systemPrompt: typeof api.systemPrompt === 'string' ? api.systemPrompt.slice(0, 20000) : '',
+    model: text(api.model, defaults?.defaultModel ?? DEFAULT_CONFIG.api.model, 200),
+    systemPrompt: typeof api.systemPrompt === 'string' ? api.systemPrompt.slice(0, 50000) : '',
     temperature: Math.round(temperature * 100) / 100,
     maxTokens,
     timeoutMs,
@@ -156,22 +175,22 @@ export async function loadConfig(userData) {
       );
       try {
         await fs.rename(file, backup);
-        console.error(`[codex-pet] config.json is invalid; backup saved to ${backup}`, error);
+        console.error(`[codex-pet] config.json is invalid; backup saved to ${backup}`);
       } catch (renameError) {
         try {
           await fs.writeFile(backup, raw, { mode: 0o600, flag: 'wx' });
-          console.error(`[codex-pet] config.json is invalid; backup copied to ${backup}`, error);
+          console.error(`[codex-pet] config.json is invalid; backup copied to ${backup}`);
         } catch (backupError) {
-          console.error('[codex-pet] config.json is invalid and could not be backed up', error, renameError, backupError);
+          console.error('[codex-pet] config.json is invalid and could not be backed up', renameError, backupError);
         }
       }
       stored = {};
     }
   }
   const config = merge(DEFAULT_CONFIG, stored);
-  config.api = normalizeApiConfig(config.api);
+  config.api = normalizeApiConfig(stored.api);
   config.character = normalizeCharacterConfig(config.character);
-  config.window.petScale = normalizePetScale(config.window.petScale);
+  config.window = normalizeWindow(config.window);
   if (config.adapter === 'codex-session') config.adapter = 'local';
   if (config.gateway.enabled && !config.gateway.token) {
     config.gateway.token = crypto.randomBytes(32).toString('hex');
@@ -212,14 +231,11 @@ async function writeConfigAtomically(file, contents, rename = fs.rename) {
 export async function saveConfig(userData, config, { rename = fs.rename } = {}) {
   const file = path.join(userData, 'config.json');
   const api = normalizeApiConfig(config?.api);
-  if (typeof config?.api?.keyEncrypted === 'string' && config.api.keyEncrypted.length <= 20000) {
-    api.keyEncrypted = config.api.keyEncrypted;
-  }
   const next = {
     ...config,
     api,
     character: normalizeCharacterConfig(config?.character),
-    window: { ...config.window, petScale: normalizePetScale(config.window?.petScale) },
+    window: normalizeWindow(config?.window),
   };
   await fs.mkdir(userData, { recursive: true });
   await writeConfigAtomically(file, `${JSON.stringify(next, null, 2)}\n`, rename);

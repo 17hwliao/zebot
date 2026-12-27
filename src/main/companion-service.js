@@ -205,6 +205,12 @@ export class CompanionService extends EventEmitter {
     return this.bootstrap();
   }
 
+  async fetchApiModels(config) {
+    if (typeof this.api.fetchModels !== 'function') throw new Error('当前 API 适配器不支持拉取模型');
+    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('API 配置无效');
+    return this.api.fetchModels(config);
+  }
+
   async testApi(config) {
     if (typeof this.api.testConnection !== 'function') throw new Error('当前 API 适配器不支持连接检查');
     return this.api.testConnection(config);
