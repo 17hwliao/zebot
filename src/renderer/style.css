@@ -35,6 +35,13 @@ body.preview {
 }
 
 .shadow { fill: var(--shadow); }
+#parachuteG { pointer-events: none; stroke: #24293d; stroke-linejoin: round; stroke-linecap: round; stroke-width: 2.8; }
+.chute-lines { fill: none; stroke: #334155; stroke-width: 2.2; }
+.chute-canopy, .chute-sign { filter: drop-shadow(0 2px 1.6px #24195540); }
+.chute-sign { stroke-width: 2; }
+.chute-sign text { dominant-baseline: central; fill: #24293d; font-weight: 800; stroke: none; }
+.chute-badge { font-size: 12px; }
+.chute-label { font-size: 14px; }
 .motion-controls {
   position: absolute;
   top: 12px;

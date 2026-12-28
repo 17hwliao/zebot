@@ -22,6 +22,10 @@
       <button type="button" id="pet-larger" title="放大人物" class="pf-btn--ghost">＋</button>
     </div>
     <button type="button" id="mute" class="pf-btn--icon" aria-label="按钮音效"><svg class="glyph sound" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3z M17 8q4 4 0 8 M20 5q6 7 0 14"/></svg><svg class="glyph mute" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3z M16 9l6 6m0-6-6 6"/></svg></button>
+    <button type="button" id="chrome-toggle" class="pf-btn--icon" aria-expanded="true" aria-controls="tabs" aria-label="收起顶栏" title="收起顶部栏以扩大聊天区域">
+      <svg class="glyph expand" aria-hidden="true" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg>
+      <svg class="glyph collapse" aria-hidden="true" viewBox="0 0 24 24"><path d="m5 15 7-7 7 7"/></svg>
+    </button>
     <button type="button" id="close" class="pf-btn--icon" aria-label="收起聊天" title="收起聊天"><svg class="glyph close" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
   </header>
   <nav id="tabs" aria-label="面板">
@@ -45,7 +49,7 @@
             <path fill="var(--pf-accent)" d="M4 49 110 19 92 57 141 30 116 120 7 143 28 95 1 109Z"/>
             <path fill="url(#halftone)" d="M4 49 110 19 92 57 141 30 116 120 7 143 28 95 1 109Z"/>
             <g clip-path="url(#portrait-crop)">
-              <image href="/characters/zenbot/motions/stand.png" width="142" height="180"/>
+              <image href="/characters/zenbot/rig/portrait.png" width="142" height="180"/>
             </g>
             <path stroke="var(--pf-border)" stroke-width="2.4" d="M4 143 138 130"/>
             <path fill="var(--pf-primary)" stroke="var(--pf-border)" stroke-width="1.6"
@@ -64,14 +68,22 @@
       <div id="messages"></div>
     </section>
     <section id="requests" aria-label="需要你处理" hidden></section>
-    <form id="composer" data-pf-fold="panel" data-pf-fold-variant="1">
+    <form id="composer" class="compact" data-pf-fold="panel" data-pf-fold-variant="1">
       <div id="attachments" aria-label="待发送图片"></div>
-      <textarea id="draft" rows="2" aria-label="消息" placeholder="写下想法，或粘贴图片…" disabled></textarea>
-      <div class="row">
-        <button type="button" id="images" disabled class="pf-btn--ghost"><svg class="glyph image" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v18H3z M3 17l5-5 4 4 4-6 5 6 M8 8h1"/></svg>图片</button>
-        <button type="button" id="record" disabled class="pf-btn--ghost"><svg class="glyph mic" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0M12 18v4"/></svg><span id="record-text">录音</span></button>
-        <button type="button" id="stop" class="pf-btn--danger" hidden>停止</button>
-        <button type="submit" id="send" class="pf-btn--primary" disabled>准备中…</button>
+      <div class="composer-main">
+        <textarea id="draft" rows="1" aria-label="消息" placeholder="写消息或粘贴图片" disabled></textarea>
+        <button type="button" id="composer-toggle" class="pf-btn--icon" aria-expanded="false" aria-controls="composer-tools" aria-label="展开输入工具" title="展开多行输入、图片与录音">
+          <svg class="glyph expand" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></svg>
+          <svg class="glyph collapse" aria-hidden="true" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg>
+        </button>
+        <div id="composer-tools" hidden>
+          <button type="button" id="images" disabled class="pf-btn--ghost"><svg class="glyph image" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v18H3z M3 17l5-5 4 4 4-6 5 6 M8 8h1"/></svg>图片</button>
+          <button type="button" id="record" disabled class="pf-btn--ghost"><svg class="glyph mic" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0M12 18v4"/></svg><span id="record-text">录音</span></button>
+        </div>
+        <div class="composer-actions">
+          <button type="button" id="stop" class="pf-btn--danger" hidden>停止</button>
+          <button type="submit" id="send" class="pf-btn--primary" disabled>准备中…</button>
+        </div>
       </div>
     </form>
     <p id="activity" role="status">准备中…</p>
@@ -140,7 +152,14 @@
           <option value="reading">暖纸漫志</option>
           <option value="studio">暗夜漫志</option>
         </select>
+        <div class="gravity-control">
+          <label for="pet-gravity">桌宠重力</label>
+          <output id="gravity-reading" for="pet-gravity">1.0x · 标准</output>
+          <input type="range" id="pet-gravity" min="0.4" max="2.5" step="0.01" value="1" disabled>
+        </div>
         <div class="row"><label><input type="checkbox" id="pin" checked>聊天置顶</label><label><input type="checkbox" id="startup">开机启动</label></div>
+        <label><input type="checkbox" id="screen-glance" aria-describedby="glance-note" disabled>降落伞截屏观察（需视觉模型）</label>
+        <p id="glance-note" class="muted">开启后，缓降时会将桌宠所在屏幕的截图发送给当前 API，至少间隔 45 秒。本机不保存截图。</p>
         <label for="model">本次对话模型</label>
         <select id="model" disabled><option value="">沿用 API 设置</option></select>
         <div class="row"><button type="button" class="pf-btn--secondary" id="audio-file">上传语音文件</button><button type="button" class="pf-btn--danger" id="memory-clear">清空本地记忆</button></div>
@@ -153,7 +172,6 @@
   </section>
   <input id="audio-picker" hidden type="file" accept="audio/*" tabindex="-1">
 </main>
-<div id="pixel-mask" aria-hidden="true" hidden></div>
 <script type="module" src="./chat.js"></script>
 </body>
 </html>

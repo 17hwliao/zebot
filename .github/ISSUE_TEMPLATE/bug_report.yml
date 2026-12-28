@@ -22,11 +22,11 @@ body:
     attributes:
       label: 受影响的模块
       options:
-        - 袖珍聊天窗口 / 漫画分镜 UI
+        - 袖珍聊天窗口 / 可收缩栏与漫画分镜 UI
+        - 桌宠物理（边缘探头 / 单摆 / 重力抛掷 / Q 版降落伞）
+        - Agent 桌宠能力包（pet_action / pet_control / 指令解析）
         - 模型与 API 配置（国产模型 / 个人站 / Ollama）
-        - 桌宠 Rig 动画 / 换肤 / 动作联动
-        - 单屏布局 / 托盘 / 窗口缩放
-        - 语音输入 / 离线转写 / 打包
+        - 纯 Rig 动画 / 换肤 / 打包构建
     validations:
       required: true
 

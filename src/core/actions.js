@@ -11,47 +11,10 @@ export const STATES = [
   'offline',
 ];
 
-export const EXPRESSIONS = [
-  'neutral',
-  'happy',
-  'wink',
-  'love',
-  'shy',
-  'surprised',
-  'angry',
-  'sad',
-  'sleepy',
-  'thinking',
-  'smug',
-  'pout',
-  'worried',
-  'determined',
-  'flustered',
-  'scared',
-  'excited',
-  'cry',
-  'confused',
-  'listening',
-  'sleep',
-];
+import { PET_ACTIONS, PET_EXPRESSIONS } from './pet-capabilities.js';
 
-export const MOTIONS = [
-  'stand',
-  'jump',
-  'hop',
-  'look',
-  'turn',
-  'nod',
-  'shake',
-  'spin',
-  'sit',
-  'walk',
-  'run',
-  'wave',
-  'bow',
-  'shiver',
-  'flap',
-];
+export const EXPRESSIONS = [...PET_EXPRESSIONS, 'listening', 'sleep'];
+export const MOTIONS = PET_ACTIONS;
 
 export const STATE_EXPRESSION = {
   waiting: 'worried',

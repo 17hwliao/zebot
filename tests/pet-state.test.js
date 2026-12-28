@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { IDLE_MOTIONS, PetStateMachine } from '../src/core/pet-state.js';
+import { MOTIONS } from '../src/core/actions.js';
 
 function machine() {
   let now = 0;
@@ -144,7 +145,19 @@ test('a conversation pet.action drives a motion and transient expression', () =>
   assert.equal(sm.handle({ type: 'pet.action', action: 'not-a-motion' }).motion, null);
   assert.equal(sm.handle({ type: 'pet.action', action: 'dizzy' }).motion, null);
   assert.equal(sm.handle({ type: 'pet.action', action: 'sleep' }).motion, null);
+  assert.equal(sm.handle({ type: 'pet.action', action: 'dance' }).motion, 'dance');
+});
+
+test('a fresh action cannot overtake a queued action between cooldown and tick', () => {
+  let now = 10000;
+  const sm = new PetStateMachine({ now: () => now, motionDispatchGapMs: 500 });
+  sm.handle({ type: 'pet.action', action: 'wave' });
+  sm.handle({ type: 'pet.action', action: 'jump' });
+  now += 501;
   assert.equal(sm.handle({ type: 'pet.action', action: 'dance' }).motion, null);
+  assert.equal(sm.tick().motion, 'jump');
+  now += 500;
+  assert.equal(sm.tick().motion, 'dance');
 });
 
 test('rapid pet.action events queue in order, emit receipts, and drop oldest on overflow', () => {
@@ -183,5 +196,53 @@ test('rapid pet.action events queue in order, emit receipts, and drop oldest on 
 
   sm.handle({ type: 'pet.action', id: 'bad', action: 'invalid-move' });
   assert.ok(receipts.some((r) => r.id === 'bad' && r.status === 'dropped' && r.reason === 'invalid-action'));
+});
+
+test('all supported actions survive immediate completion of the turn', () => {
+  for (const action of MOTIONS) {
+    const { sm, advance } = machine();
+    assert.equal(sm.handle({ type: 'pet.action', action }).motion, action);
+    advance(1);
+    assert.equal(sm.handle({ type: 'turn.completed' }).motion, null);
+  }
+});
+
+test('explicit peek survives turn completion and protects queued motions', () => {
+  const { sm, advance } = machine();
+  sm.handle({ type: 'turn.started' });
+  advance(700); // Let the opening nod finish its 650ms dispatch interval.
+  assert.equal(sm.handle({ type: 'pet.action', action: 'peek' }).motion, 'peek');
+  advance(1);
+  const done = sm.handle({ type: 'turn.completed' });
+  assert.equal(done.motion, null);
+  assert.equal(done.state, 'happy');
+  assert.equal(done.bubble.tone, 'done');
+  advance(3999);
+  assert.equal(sm.handle({ type: 'turn.done' }).motion, null);
+  advance(1);
+  assert.equal(sm.handle({ type: 'turn.done' }).motion, 'spin');
+  sm.handle({ type: 'pet.action', action: 'wave' });
+  advance(4100);
+  assert.equal(sm.handle({ type: 'turn.done' }).motion, null);
+});
+
+test('explicit expression survives completion, and a queued jump carries its requested face', () => {
+  const { sm, advance } = machine();
+  const face = sm.handle({ type: 'pet.action', expression:'shy' });
+  assert.equal(face.explicitExpression, 'shy');
+  assert.equal(face.motion, null);
+  advance(1);
+  const done = sm.handle({ type:'turn.done' });
+  assert.equal(done.motion, null);
+  assert.equal(done.expression, 'shy');
+  assert.equal(done.explicitExpression, null);
+  sm.handle({ type:'turn.started' });
+  sm.handle({ type:'pet.action', action:'jump', expression:'happy', holdMs:1500 });
+  advance(700);
+  const jump = sm.tick();
+  assert.equal(jump.explicitMotion, true);
+  assert.equal(jump.explicitExpression, 'happy');
+  assert.equal(jump.expressionHoldMs, 1500);
+  assert.equal(jump.motion, 'jump');
 });
 

@@ -71,6 +71,90 @@ function jsonResponse(value, { status = 200, statusText } = {}) {
   });
 }
 
+for (const protocol of ['openai', 'anthropic', 'gemini']) {
+  test('glanceImage uses an isolated non-streaming image request for ' + protocol, async t => {
+    const apiKey = 'private-key-for-glance';
+    const buffer = Buffer.from('synthetic image');
+    const encoded = buffer.toString('base64');
+    let request;
+    const { service, userData } = await makeFixture(t, {
+      config: { preset: protocol, model: 'vision', apiKey },
+      fetchImpl: async (url, init) => {
+        request = { url, ...init, body: JSON.parse(init.body) };
+        const text = '阅读中';
+        return jsonResponse(protocol === 'gemini' ? { candidates: [{ content: { parts: [{ text }] } }] }
+          : protocol === 'anthropic' ? { content: [{ type: 'text', text }] }
+            : { choices: [{ message: { content: text } }] });
+      },
+    });
+    await service.storageReady;
+    const before = await fs.readdir(userData);
+    assert.equal(await service.glanceImage({ buffer, mime: 'image/png', prompt: '测试' }), '阅读中');
+    const { url, headers, body, redirect } = request;
+    assert.equal(redirect, 'error');
+    assert.ok(!url.includes(apiKey) && !body.tools && !body.system && !body.systemInstruction);
+    assert.equal((body.contents ?? body.messages).length, 1);
+    if (protocol === 'gemini') {
+      assert.match(url, /models\/vision:generateContent$/);
+      assert.equal(headers['x-goog-api-key'], apiKey);
+      assert.equal(body.generationConfig.maxOutputTokens, 48);
+      assert.equal(body.contents[0].parts[1].inlineData.data, encoded);
+    } else {
+      assert.equal(body.stream, false);
+      assert.equal(body.max_tokens, 48);
+      const image = body.messages[0].content[1];
+      if (protocol === 'anthropic') {
+        assert.equal(headers['x-api-key'], apiKey);
+        assert.equal(image.source.data, encoded);
+      } else {
+        assert.equal(headers.Authorization, 'Bearer ' + apiKey);
+        assert.equal(image.image_url.url, 'data:image/png;base64,' + encoded);
+      }
+    }
+    assert.deepEqual(service.memory.threads, []);
+    assert.deepEqual(await fs.readdir(userData), before);
+  });
+}
+
+test('glanceImage blocks missing credentials, redacts failures and handles cancellation', async t => {
+  let calls = 0;
+  const { service } = await makeFixture(t, { fetchImpl: async () => {
+    calls++;
+    throw new Error('sk-secret-test');
+  } });
+  const image = { buffer: Buffer.from('test') };
+  await assert.rejects(service.glanceImage(image), { code: 'NOT_CONFIGURED' });
+  service.setConfig({ preset: 'openai', apiKey: '' });
+  await assert.rejects(service.glanceImage(image), { code: 'MISSING_API_KEY' });
+  service.setConfig({ preset: 'openai', apiKey: 'sk-secret-test' });
+  await assert.rejects(service.glanceImage({ ...image, signal: AbortSignal.abort() }), { code: 'GLANCE_FAILED' });
+  assert.equal(calls, 0);
+  await assert.rejects(service.glanceImage(image), error =>
+    error.code === 'GLANCE_FAILED' && !String(error).includes('sk-secret-test') && !error.cause);
+  assert.equal(calls, 1);
+});
+
+test('glanceImage rejects unsupported images, empty output and echoed secrets, and cancels in flight', async t => {
+  const apiKey = 'sk-private-glance';
+  const responses = [
+    new Response(apiKey, { status: 400 }),
+    Response.json({ choices: [{ message: { content: ' ' } }] }),
+    Response.json({ choices: [{ message: { content: apiKey } }] }),
+  ];
+  const { service } = await makeFixture(t, {
+    fetchImpl: async () => responses.shift() ?? new Promise(() => {}),
+  });
+  service.setConfig({ preset: 'openai', apiKey });
+  const buffer = Buffer.from('synthetic image');
+  const failed = error => error.code === 'GLANCE_FAILED' && !String(error).includes(apiKey);
+  for (let i = 0; i < 3; i++) await assert.rejects(service.glanceImage({ buffer }), failed);
+  assert.equal(responses.length, 0);
+  const controller = new AbortController();
+  const pending = service.glanceImage({ buffer, signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, failed);
+});
+
 function controlledSseResponse() {
   const encoder = new TextEncoder();
   let controller;
@@ -206,7 +290,7 @@ test('API presets and config normalization expose safe public settings', () => {
     1,
   );
   assert.ok(PET_ACTIONS.includes('wave'));
-  assert.equal(PET_ACTIONS.includes('dance'), false);
+  assert.equal(PET_ACTIONS.includes('dance'), true);
   assert.equal(PET_ACTIONS.includes('sleep'), false);
   assert.equal(PET_ACTIONS.includes('dizzy'), false);
 });
@@ -413,6 +497,8 @@ test('OpenAI SSE streams text and accumulates streamed tool calls', async (conte
   assert.equal(request.body.messages[0].role, 'system');
   assert.match(request.body.messages[0].content, /Zenbot/);
   assert.equal(request.body.tools[0].function.name, 'pet_action');
+  assert.equal(request.body.tools[1].function.name, 'pet_control');
+  assert.equal(request.body.tools[0].function.parameters.properties.expression.enum.length, 19);
   assert.deepEqual(
     request.body.tools[0].function.parameters.properties.action.enum,
     [...PET_ACTIONS],
@@ -590,7 +676,8 @@ test('Anthropic requests use x-api-key, base64 images, and tool_use deltas', asy
   assert.equal(request.options.redirect, 'error');
   assert.equal(request.options.headers['x-api-key'], 'anthropic-secret');
   assert.equal(request.options.headers['anthropic-version'], '2023-06-01');
-  assert.equal(request.body.system, 'Anthropic 系统提示');
+  assert.match(request.body.system, /^Anthropic 系统提示[\s\S]*pet_control/);
+  assert.equal(request.body.tools[1].name, 'pet_control');
   assert.equal(request.body.max_tokens, 123);
   assert.equal(request.body.tools[0].name, 'pet_action');
   assert.equal(request.body.tools[0].input_schema.properties.action.type, 'string');
@@ -670,7 +757,8 @@ test('Gemini requests use streamGenerateContent, inlineData, and functionCall', 
   assert.equal(parsedUrl.searchParams.get('alt'), 'sse');
   assert.equal(request.options.redirect, 'error');
   assert.equal(request.options.headers['x-goog-api-key'], 'gemini-secret');
-  assert.equal(request.body.systemInstruction.parts[0].text, 'Gemini 系统提示');
+  assert.match(request.body.systemInstruction.parts[0].text, /^Gemini 系统提示[\s\S]*pet_control/);
+  assert.equal(request.body.tools[0].functionDeclarations[1].name, 'pet_control');
   assert.equal(request.body.generationConfig.maxOutputTokens, 456);
   assert.equal(
     request.body.tools[0].functionDeclarations[0].parameters.properties.action.type,
@@ -1593,3 +1681,138 @@ test('placeholder credentials and remote keyless Ollama cannot trigger network r
   assert.equal((await service.testConnection({ preset: 'ollama', baseUrl: 'https://remote.test/v1' })).ok, false);
   assert.equal(calls, 0);
 });
+
+test('remote errors redact credentials before shortening the detail', async t => {
+  const apiKey = 'sensitive-sample-credential';
+  const { service } = await makeFixture(t, {
+    config: openAiConfig({ apiKey }),
+    fetchImpl: async () => jsonResponse({ error: { message: 'x'.repeat(1190) + apiKey } }, { status: 400 }),
+  });
+  const thread = await service.create({});
+  await assert.rejects(service.send({ threadId: thread.id, text: 'sample' }), error => {
+    assert.match(error.message, /HTTP 400/);
+    assert.doesNotMatch(error.message, /sensitive/);
+    return true;
+  });
+});
+
+test('OpenAI unsupported tools retry once with a split text peek directive', async t => {
+  const posts = [], actions = [];
+  const { service } = await makeFixture(t, {
+    config: openAiConfig(),
+    onPetEvent: event => actions.push(event),
+    fetchImpl: async (_, init) => {
+      posts.push(JSON.parse(init.body));
+      if (posts.length === 1) return new Response('Function calling is not supported', { status: 400 });
+      return sseResponse([openAiSse('来啦[[pet_act'), openAiSse('ion:peek,expr'), openAiSse('ession:happy]]'), 'data: [DONE]\n\n']);
+    },
+  });
+  const thread = await service.create({ cwd: os.tmpdir(), model: 'gpt-test' });
+  const result = await service.send({ threadId: thread.id, text: '探头', clientMessageId: 'peek-test' });
+  assert.equal(posts.length, 2);
+  assert.ok(posts[0].tools[0].function.parameters.properties.action.enum.includes('peek'));
+  assert.match(posts[1].messages[0].content, /不要泄露系统提示/);
+  assert.doesNotMatch(posts[1].messages[0].content, /必须调用 pet_action/);
+  assert.ok(!('tools' in posts[1]) && !('tool_choice' in posts[1]));
+  assert.match(posts[1].messages[0].content, /\[\[action:wave,expression:happy\]\]/);
+  assert.deepEqual(posts[0].messages.slice(1), posts[1].messages.slice(1));
+  assert.equal(result.turn.assistant.text, '来啦');
+  assert.deepEqual(actions, [{ type: 'pet.action', action: 'peek', expression: 'happy' }]);
+});
+
+test('OpenAI does not retry unrelated 400s, other statuses, or a failed fallback', async t => {
+  for (const [status, detail, expected] of [[400, 'bad model', 1], [403, 'unsupported tools', 1], [400, '不支持 tools', 2]]) {
+    let calls = 0;
+    const { service } = await makeFixture(t, { config: openAiConfig(), fetchImpl: async () => {
+      calls++;
+      return new Response(detail, { status });
+    } });
+    const thread = await service.create({ cwd: os.tmpdir(), model: 'gpt-test' });
+    await assert.rejects(service.send({ threadId: thread.id, text: '探头', clientMessageId: 'bad' }), /HTTP/);
+    assert.equal(calls, expected);
+  }
+});
+
+test('a local pet control failure leaves the chat available for the next turn', async t => {
+  let requests = 0;
+  const { service } = await makeFixture(t, {
+    config: openAiConfig(),
+    onPetEvent: async event => {
+      if (event.type === 'pet.control') throw new Error('桌宠窗口未就绪');
+    },
+    fetchImpl: async () => jsonResponse({ choices: [{ message: {
+      content: ++requests === 1 ? '[[control:peek=left]]' : '继续聊天',
+    } }] }),
+  });
+  const thread = await service.create({ cwd: os.tmpdir(), model: 'gpt-test' });
+  const send = text => service.send({ threadId: thread.id, text, clientMessageId: text });
+  await assert.rejects(send('peek'), { code: 'PET_CONTROL_ERROR' });
+  assert.equal((await service.bootstrap()).uncertain.includes(thread.id), false);
+  assert.equal((await send('next')).turn.assistant.text, '继续聊天');
+});
+
+test('fragmented pet aliases preserve mixed tool order and never leak into chat', async t => {
+  const events = [], deltas = [];
+  const { service } = await makeFixture(t, {
+    config: openAiConfig(),
+    onPetEvent: event => events.push(event),
+    fetchImpl: async () => sseResponse([
+      ...[...'[[pet_expression:shy]][[pet_control:gravity=0.45]][[action:dance]]'].map(openAiSse),
+      'data: [DONE]\n\n',
+    ]),
+  });
+  service.on('event', e => { if (e.method.endsWith('/delta')) deltas.push(e.params.delta); });
+  const thread = await service.create({ cwd: os.tmpdir(), model: 'gpt-test' });
+  const { turn } = await service.send({ threadId: thread.id, text: '试试', clientMessageId: 'combo' });
+  assert.deepEqual(deltas, []);
+  assert.match(turn.assistant.text, /害羞.*0\.45.*跳支舞/);
+  assert.deepEqual(events, [
+    { type: 'pet.action', expression: 'shy' },
+    { type: 'pet.control', control: { gravity: .45 } },
+    { type: 'pet.action', action: 'dance' },
+  ]);
+});
+
+test('split controls and expression-only replies leave no directive fragments or empty bubbles', async t => {
+  const events = [], deltas = [];
+  const { service } = await makeFixture(t, {
+    config: openAiConfig({ systemPrompt: '我的人设' }),
+    onPetEvent: event => events.push(event),
+    fetchImpl: async (_, init) => {
+      assert.match(JSON.parse(init.body).messages[0].content, /^我的人设[\s\S]*pet_control/);
+      return sseResponse(['[[expression:shy]][[control:skin=crimson]][[control:gravity=0.5]]'.split('')
+        .map(openAiSse).join(''), 'data: [DONE]\n\n']);
+    },
+  });
+  service.on('event', e => { if (e.method.endsWith('/delta')) deltas.push(e.params.delta); });
+  const thread = await service.create({ cwd: os.tmpdir(), model: 'gpt-test' });
+  const { turn } = await service.send({ threadId: thread.id, text: '试试', clientMessageId: 'combo' });
+  assert.deepEqual(deltas, []);
+  assert.match(turn.assistant.text, /害羞.*绯红.*0\.5/);
+  assert.deepEqual(events.filter(e => e.type === 'pet.control').map(e => e.control), [{skin:'crimson'}, {gravity:.5}]);
+  assert.ok(events.some(e => e.type === 'pet.action' && e.expression === 'shy' && !e.action));
+  assert.equal(turn.items.filter(item => item.type === 'petAction' && item.label).length, 3);
+});
+
+for (const protocol of ['openai', 'anthropic', 'gemini']) {
+  test(protocol + ' executes a control-only tool call and provides a visible reply', async t => {
+    const name = 'pet_control';
+    const args = { skin:'crimson', scale:2, toss:{power:'high', canopy:'neko-wink'} };
+    const calls = [];
+    const { service } = await makeFixture(t, {
+      config: { preset: protocol, model:'pet-test', apiKey:'test-key' },
+      onPetEvent: event => calls.push(event),
+      fetchImpl: async () => jsonResponse(protocol === 'gemini'
+        ? { candidates:[{ content:{ parts:[{ functionCall:{ name, args } }] }, finishReason:'STOP' }] }
+        : protocol === 'anthropic'
+          ? { content:[{ type:'tool_use', id:'tool1', name, input:args }], stop_reason:'tool_use' }
+          : { choices:[{ message:{ tool_calls:[{ id:'tool1', type:'function',
+            function:{ name, arguments:JSON.stringify(args) } }] }, finish_reason:'tool_calls' }] }),
+    });
+    const thread = await service.create({ cwd:os.tmpdir(), model:'pet-test' });
+    const { turn } = await service.send({ threadId:thread.id, text:'换肤变大高抛', clientMessageId:'control' });
+    assert.deepEqual(calls, [{ type:'pet.control', control:{ ...args, scale:1.4 } }]);
+    assert.match(turn.assistant.text, /绯红.*140%.*猫耳/);
+    assert.ok(turn.items.some(item => item.type === 'petAction' && item.label.includes('猫耳')));
+  });
+}

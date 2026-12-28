@@ -2,7 +2,6 @@ export const FIGURE_XINGYIN = 'xingyin';
 export const FIGURE_ZENBOT = 'zenbot';
 export const FIGURE_TERMINAL = 'terminal-bot';
 export const DEFAULT_SKIN = 'muse';
-export const ZENBOT_RENDERERS = ['sprite', 'rig', 'auto'];
 
 function firstText(...values) {
   return values.find((value) => typeof value === 'string' && value.trim()) ?? null;
@@ -87,7 +86,6 @@ function characterOf(state = {}) {
   return {
     figure: state.figure ?? character.figure ?? FIGURE_ZENBOT,
     skin: state.skin ?? character.skin ?? DEFAULT_SKIN,
-    zenbotRenderer: state.zenbotRenderer ?? character.zenbotRenderer ?? 'sprite',
     skins: Array.isArray(state.skins) ? state.skins : [],
     manifestReady: Boolean(state.manifestReady),
   };
@@ -122,27 +120,6 @@ export function buildFigureItems(state = {}) {
     enabled: zenbotAvailable,
     ...(select ? { click: () => select(FIGURE_ZENBOT) } : {}),
   }];
-}
-
-export function buildZenbotRendererItems(state = {}) {
-  const current = characterOf(state);
-  const select = typeof state.onSelectZenbotRenderer === 'function'
-    ? state.onSelectZenbotRenderer
-    : null;
-  const rigAvailable = state.rigAvailable !== false;
-  const items = [
-    ['sprite', '精灵（稳定）'],
-    ['rig', 'Rig（实验）'],
-    ['auto', '自动（优先 Rig）'],
-  ];
-  return items.map(([id, label]) => ({
-    id,
-    type: 'radio',
-    label,
-    checked: current.zenbotRenderer === id,
-    enabled: id === 'sprite' || rigAvailable,
-    ...(select ? { click: () => select(id) } : {}),
-  }));
 }
 
 export function buildMenuModel(state = {}) {
@@ -188,7 +165,7 @@ export function buildMenuModel(state = {}) {
         ['walk', '走路'], ['run', '跑步'], ['stand', '站立'], ['jump', '跳跃'],
         ['hop', '小跳'], ['look', '张望'], ['turn', '转身'], ['nod', '点头'],
         ['shake', '摇头'], ['spin', '旋转'], ['sit', '坐下'], ['wave', '招手'],
-        ['bow', '鞠躬'], ['shiver', '发抖'], ['flap', '扑腾'],
+        ['bow', '鞠躬'], ['shiver', '发抖'], ['flap', '扑腾'], ['dance', '跳舞'], ['peek', '靠边探头'],
       ].map(([id, label]) => ({
         id,
         label,
@@ -215,13 +192,6 @@ export function buildMenuModel(state = {}) {
       label: '形象',
       submenu: buildFigureItems(state),
     },
-    ...(current.figure === FIGURE_ZENBOT
-      ? [{
-          id: 'change-zenbot-renderer',
-          label: 'zenbot 渲染器',
-          submenu: buildZenbotRendererItems(state),
-        }]
-      : []),
     { type: 'separator' },
     {
       id: 'quit',

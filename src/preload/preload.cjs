@@ -1,6 +1,13 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('pet', {
+  glanceScreen: () => ipcRenderer.invoke('pet:screen-glance'),
+  parachuteMeta: () => ipcRenderer.invoke('pet:parachute-meta'),
+  onParachuteMeta(callback) {
+    const listener = (_event, meta) => callback(meta);
+    ipcRenderer.on('pet:parachute-meta', listener);
+    return () => ipcRenderer.removeListener('pet:parachute-meta', listener);
+  },
   onUpdate(callback) {
     const listener = (_event, update) => callback(update);
     ipcRenderer.on('pet:update', listener);
@@ -36,6 +43,16 @@ contextBridge.exposeInMainWorld('pet', {
   openChat() { ipcRenderer.send('pet:open-chat'); },
   setScale(value) { return ipcRenderer.invoke('pet:set-scale', value); },
   anchor(value) { ipcRenderer.send('pet:anchor', value); },
+  onControl(callback) {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('pet:control', listener);
+    return () => ipcRenderer.removeListener('pet:control', listener);
+  },
+  onGravity(callback) {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('pet:gravity', listener);
+    return () => ipcRenderer.removeListener('pet:gravity', listener);
+  },
   onScale(callback) {
     const listener = (_event, value) => callback(value);
     ipcRenderer.on('pet:scale', listener);

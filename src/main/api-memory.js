@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { normalizePetActionInput, normalizePetControlInput } from '../core/pet-capabilities.js';
 
 export const MAX_THREADS = 200;
 export const MAX_TURNS_PER_THREAD = 500;
@@ -26,12 +27,9 @@ function normalizeAttachment(value) {
 
 function normalizeAction(value) {
   if (!value || typeof value !== 'object') return null;
-  const action = safeString(value.action, 40);
-  if (!action) return null;
-  const normalized = { action };
-  const expression = safeString(value.expression, 80);
-  if (expression) normalized.expression = expression;
-  return normalized;
+  if (!value.control) return normalizePetActionInput(value);
+  const control = normalizePetControlInput(value.control);
+  return control ? { control } : null;
 }
 
 function normalizeActionValue(value) {

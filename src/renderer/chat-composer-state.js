@@ -23,3 +23,24 @@ export function resolveComposerState(input) {
   }
   return { ...base, mode: 'unavailable', label: connected ? '连接已断开' : '准备中…', disabled: true };
 }
+
+export function resolveChromeToggleState(collapsed) {
+  const isCollapsed = Boolean(collapsed);
+  return {
+    collapsed: isCollapsed,
+    expanded: !isCollapsed,
+    label: isCollapsed ? '展开顶栏' : '收起顶栏',
+    title: isCollapsed ? '展开顶部标题与切换栏' : '收起顶部栏以扩大聊天区域',
+  };
+}
+
+export function resolveComposerLayoutState(compact) {
+  const isCompact = Boolean(compact);
+  return {
+    compact: isCompact,
+    expanded: !isCompact,
+    rows: isCompact ? 1 : 3,
+    label: isCompact ? '展开输入工具' : '收起为单行输入框',
+    title: isCompact ? '展开多行输入、图片与录音' : '收起为单行输入框',
+  };
+}

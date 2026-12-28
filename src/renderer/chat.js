@@ -3,7 +3,7 @@ import { canResetBaseUrl, groupPresets, guideFor, isPlaceholderBaseUrl, normaliz
 import { createTransition } from './chat-transition.js';
 import { installButtonSound } from './chat-sound.js';
 import { audioFileToWav } from './audio-input.js';
-import { resolveComposerState } from './chat-composer-state.js';
+import { resolveChromeToggleState, resolveComposerLayoutState, resolveComposerState } from './chat-composer-state.js';
 import { formatThreadDate } from './date-format.js';
 import { formatPetActionStatus, formatToolDetails, patchRenderedItem } from './chat-render-patch.js';
 
@@ -28,6 +28,7 @@ scenePicker.addEventListener('change', async () => {
   sceneTouched = true;
   const chatScene = scenePicker.value;
   applyScene(chatScene);
+  const hadFocus = document.activeElement === scenePicker;
   scenePicker.disabled = true;
   showApiStatus('');
   try {
@@ -36,9 +37,14 @@ scenePicker.addEventListener('change', async () => {
     rememberScene(chatScene);
   } catch {
     applyScene(savedScene);
-    showApiStatus('配色保存失败，已恢复上次配色，请重试', 'bad');
+    const message = '配色保存失败，已恢复上次配色，请重试';
+    if (state.view === 'settings') showApiStatus(message, 'bad');
+    else showError(new Error(message));
   } finally {
     scenePicker.disabled = false;
+    if (hadFocus && document.activeElement === document.body && state.view === 'settings') {
+      scenePicker.focus({ preventScroll: true });
+    }
   }
 });
 folded.mount();
@@ -59,6 +65,7 @@ const api = new Proxy({}, { get(_target, method) {
   };
 } });
 const state = {
+  chromeCollapsed: false, composerCompact: true,
   connected: false, projects: [], models: [], projectId: '', thread: null,
   backend: { connected: false, ready: false, id: null, label: '未连接会话' }, api: null, apiPresets: [], apiBusy: false, workspaceSearchVersion: 0,
   threads: [], threadCursor: null, listVersion: 0, readVersion: 0, bootVersion: 0,
@@ -290,8 +297,8 @@ function renderItem(item) {
     const message = node('div', 'message tool');
     if (item.id) message.dataset.itemId = item.id;
     const statusText = formatPetActionStatus(item.status);
-    const label = node('strong', '', `动作 · ${item.action ?? '执行'}`);
-    if (item.expression) label.append(node('small', '', ` · 表情 ${item.expression}`));
+    const kind = item.control ? '桌宠设置' : item.action ? '动作' : '表情';
+    const label = node('strong', '', kind + ' · ' + (item.label || item.action || item.expression || '已响应'));
     if (statusText) label.append(node('small', '', ` · ${statusText}`));
     message.append(label);
     return { element: message, record: { element: message } };
@@ -658,6 +665,7 @@ async function toggleRecording() {
       state.recording = null; showError(new Error('录音失败，请检查麦克风后重试')); setControls(); renderThreads();
     });
     recorder.start(); state.recording = recorder;
+    if (state.composerCompact) setComposerCompact(false);
   } catch (error) {
     stream?.getTracks().forEach((track) => track.stop());
     showError(new Error(error.name === 'NotAllowedError' ? '麦克风权限被拒绝，请在 Windows 隐私设置中允许桌面应用访问麦克风' : error.message));
@@ -703,7 +711,10 @@ function invalidateRequests() {
 function previewAddress(commit = false) {
   const preset = apiPreset(presetSelect.value);
   const result = normalizeRelayBaseUrl(baseInput.value, protocolSelect.value, { autoAppendPath: preset?.protocolEditable });
-  if (commit && result.ok) baseInput.value = result.baseUrl;
+  if (commit && result.ok) {
+    baseInput.value = result.baseUrl;
+    if (keyInput.value.trim() && !keyOrigin) keyOrigin = new URL(result.baseUrl).origin;
+  }
   const empty = !commit && !baseInput.value.trim();
   const invalid = !empty && !result.ok;
   baseInput.placeholder = preset?.protocolEditable
@@ -792,6 +803,16 @@ async function bootstrap() {
     restoreMute(result.muted);
     if (!state.apiBusy && (!state.api || state.view !== 'settings')) renderApiSettings(result.api);
     elements.pin.checked = result.pinned; elements.startup.checked = result.startup;
+    if (!gravityTouched) {
+      savedGravity = result.petGravity ?? 1;
+      gravitySlider.value = savedGravity;
+      gravitySlider.disabled = false;
+      displayGravity();
+    }
+    if (!glanceSaving) {
+      elements['screen-glance'].checked = result.parachuteScreenGlance === true;
+      elements['screen-glance'].disabled = false;
+    }
     elements.connection.textContent = state.backend.label; elements.connection.className = state.backend.connected ? 'online' : '';
     if (typeof result.petScale === 'number') elements['pet-scale'].textContent = `${Math.round(result.petScale * 100)}%`;
     restoreDraft();
@@ -806,13 +827,50 @@ async function bootstrap() {
   } finally { if (version === state.bootVersion) elements.reconnect.disabled = false; }
 }
 
+function updateToggle(button, layout) {
+  button.setAttribute('aria-expanded', String(layout.expanded));
+  button.setAttribute('aria-label', layout.label);
+  button.title = layout.title;
+  folded.refresh(elements.panel);
+}
+
+function setChromeCollapsed(collapsed) {
+  const layout = resolveChromeToggleState(collapsed);
+  const toggle = elements['chrome-toggle'];
+  if (layout.collapsed && document.activeElement?.closest?.('#tabs, .scale, #mute')) toggle.focus();
+  state.chromeCollapsed = layout.collapsed;
+  elements.panel.classList.toggle('chrome-collapsed', layout.collapsed);
+  elements.tabs.hidden = layout.collapsed;
+  updateToggle(toggle, layout);
+}
+
+function setComposerCompact(compact) {
+  const layout = resolveComposerLayoutState(compact);
+  const toggle = elements['composer-toggle'];
+  const tools = elements['composer-tools'];
+  if (layout.compact && tools.contains(document.activeElement)) toggle.focus();
+  state.composerCompact = layout.compact;
+  elements.composer.classList.toggle('compact', layout.compact);
+  elements.draft.rows = layout.rows;
+  tools.hidden = layout.compact;
+  updateToggle(toggle, layout);
+}
+
+setChromeCollapsed(state.chromeCollapsed);
+setComposerCompact(state.composerCompact);
+elements['chrome-toggle'].addEventListener('click', () => setChromeCollapsed(!state.chromeCollapsed));
+elements['composer-toggle'].addEventListener('click', () => setComposerCompact(!state.composerCompact));
 elements.composer.addEventListener('submit', (event) => { void sendMessage(event); });
 elements.draft.addEventListener('input', saveDraft);
 elements.model.addEventListener('change', () => { saveDraft(); setControls(); });
 elements.draft.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
-    event.preventDefault(); if (!elements.send.disabled) elements.composer.requestSubmit();
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  if (event.shiftKey) {
+    if (state.composerCompact) setComposerCompact(false);
+    return;
   }
+  event.preventDefault();
+  if (!elements.send.disabled) elements.composer.requestSubmit();
 });
 elements['new-chat'].addEventListener('click', () => {
   clearError();
@@ -890,13 +948,76 @@ elements.older.addEventListener('click', async () => {
   } catch (error) { if (state.readVersion === version) showError(error); }
   finally { if (state.readVersion === version) elements.older.disabled = false; }
 });
+const gravitySlider = elements['pet-gravity'];
+let savedGravity = 1, gravityTouched = false, gravitySaving = false;
+
+function displayGravity() {
+  const value = gravitySlider.valueAsNumber;
+  const text = value.toFixed(Number.isInteger(value * 10) ? 1 : 2) + 'x · ' + (value < 1 ? '轻盈' : value > 1 ? '偏重' : '标准');
+  elements['gravity-reading'].value = text;
+  gravitySlider.setAttribute('aria-valuetext', text);
+}
+
+// Coalesce intermediate drag values and only roll back a failed final selection.
+async function changeGravity() {
+  if (gravitySlider.disabled) return;
+  gravityTouched = true;
+  displayGravity();
+  if (gravitySaving) return;
+  gravitySaving = true;
+  try {
+    while (gravitySlider.valueAsNumber !== savedGravity) {
+      const petGravity = gravitySlider.valueAsNumber;
+      try {
+        const result = await api.settings({ petGravity });
+        if (result.petGravity !== petGravity) throw new Error('重力未保存');
+        savedGravity = petGravity;
+      } catch {
+        if (gravitySlider.valueAsNumber === petGravity) {
+          gravitySlider.value = savedGravity;
+          displayGravity();
+          showApiStatus('重力保存失败，已恢复原设置', 'bad');
+          break;
+        }
+      }
+    }
+  } finally {
+    gravitySaving = false;
+  }
+}
+gravitySlider.addEventListener('input', changeGravity);
+gravitySlider.addEventListener('change', changeGravity);
+window.pet.onGravity(value => {
+  savedGravity = value;
+  if (gravitySaving) return;
+  gravityTouched = true;
+  gravitySlider.value = value;
+  gravitySlider.disabled = false;
+  displayGravity();
+});
+
+let glanceSaving = false;
+elements['screen-glance'].addEventListener('change', async ({ target }) => {
+  if (glanceSaving || target.disabled) return;
+  const enabled = target.checked;
+  glanceSaving = target.disabled = true;
+  try {
+    const result = await api.settings({ parachuteScreenGlance: enabled });
+    if (result.parachuteScreenGlance !== enabled) throw new Error('截屏观察设置未保存');
+  } catch (error) {
+    target.checked = !enabled;
+    showError(error);
+  } finally {
+    glanceSaving = target.disabled = false;
+  }
+});
 for (const [id, name] of [['pin', 'pinned'], ['startup', 'startup']]) elements[id].addEventListener('change', async () => {
   const previous = !elements[id].checked; elements[id].disabled = true;
   try { const result = await api.settings({ [name]: elements[id].checked }); elements[id].checked = result[name]; }
   catch (error) { elements[id].checked = previous; showError(error); }
   finally { elements[id].disabled = false; }
 });
-const transition = createTransition(elements.panel, elements['pixel-mask']);
+const transition = createTransition(elements.panel);
 const restoreMute = installButtonSound(elements.mute, muted => {
   void api.settings({ muted }).catch(showError);
 });
@@ -920,7 +1041,8 @@ function navigate(view, focusId, returnFocus = 'draft') {
   }, () => {
     folded.refresh(views[view]);
     const target = elements[focusId];
-    (target.disabled || !target.getClientRects().length ? elements.tabs.querySelector('[aria-current]') : target).focus();
+    const fallback = elements.tabs.hidden ? elements['chrome-toggle'] : elements.tabs.querySelector('[aria-current]');
+    (target && !target.disabled && target.getClientRects().length ? target : fallback)?.focus();
   }).catch(showError);
 }
 

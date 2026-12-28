@@ -1,4 +1,5 @@
 import { createRig } from '../kit/rig.js';
+import { interactionPose } from '../pet-physics.js';
 import {
   ZENBOT_RIG_ERROR_CODES,
   ZenbotRigError,
@@ -13,7 +14,7 @@ import {
   validateZenbotRigManifest,
 } from '../characters/zenbot-rig-manifest.js';
 import { ZENBOT_EXPRESSION_IDS, ZENBOT_MOTION_IDS } from '../characters/zenbot-manifest.js';
-import { ZENBOT_GESTURES, ZENBOT_PARTICLES, chooseZenbotMotion } from './zenbot.js';
+import { ZENBOT_GESTURES, ZENBOT_PARTICLES, chooseZenbotMotion } from '../characters/zenbot-rig-motions.js';
 import { createZenbotFaceAnimator } from './zenbot-face.js';
 import { sampleZenbotGait, installZenbotGait, constrainZenbotGait } from '../characters/zenbot-gait.js';
 import { installZenbotHair, anchorZenbotHair } from '../characters/zenbot-hair.js';
@@ -107,12 +108,6 @@ function setAttr(node, name, value) {
 
 function joinUrl(baseUrl, file) {
   return `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}${file}`;
-}
-
-function parentBaseUrl(baseUrl) {
-  const trimmed = baseUrl.replace(/\/+$/, '');
-  const slash = trimmed.lastIndexOf('/');
-  return slash >= 0 ? `${trimmed.slice(0, slash + 1)}` : baseUrl;
 }
 
 function normaliseCalibration(value = {}) {
@@ -223,7 +218,7 @@ export function zenbotRigIdlePose(time = 0, frame = {}, timing = {}) {
 }
 
 /**
- * Pure procedural motion evaluator. It consumes the same frame as the sprite figure and returns
+ * Pure procedural motion evaluator. It consumes the body frame and returns
  * every deformer parameter named by the rig contract. Missing motion declarations do not disable it:
  * the 18 action IDs always have a usable pose while art/motion curves are still being produced.
  */
@@ -241,6 +236,7 @@ export function evaluateZenbotRigMotion(motion, frame = {}, time = 0, options = 
   const k = gestureKind === motion ? gestureK : clamp(modeT / seconds, 0, 1);
   const turnK = clamp(finiteOr(Number(options.turnK), 0), 0, 1);
   const pose = zenbotRigIdlePose(time, frame, timing);
+  if (frame?.interaction) return Object.assign(pose, interactionPose(frame.interaction, time, frame.facing));
   pose.turn = turnK;
 
   if (!motion) {
@@ -570,16 +566,10 @@ function manifestUrlFromBase(baseUrl) {
   return joinUrl(baseUrl, 'manifest.json');
 }
 
-function hasKeys(value, key) {
-  return value && typeof value === 'object' && value[key] && typeof value[key] === 'object'
-    ? Object.keys(value[key])
-    : undefined;
-}
-
 /**
  * Creates the optional zenbot rig figure. The factory resolves only after the manifest, the rig
  * surface, and the initial face/part textures are ready; every initialisation failure throws a
- * `ZenbotRigError` with a stable `code`, so the caller can fall back to `createZenbotFigure`.
+ * `ZenbotRigError` with a stable `code` so the caller can use the terminal bot.
  */
 export async function createZenbotRigFigure(options = {}) {
   const doc = options.document ?? (typeof document === 'undefined' ? null : document);
@@ -633,32 +623,13 @@ export async function createZenbotRigFigure(options = {}) {
     }
   }
 
-  let referenceManifest = options.spriteManifest ?? options.referenceManifest ?? null;
-  if (!referenceManifest && options.loadReferenceManifest !== false && typeof fetch === 'function') {
-    const spriteBaseUrl = options.spriteBaseUrl ?? parentBaseUrl(baseUrl);
-    const spriteManifestUrl = options.spriteManifestUrl ?? manifestUrlFromBase(spriteBaseUrl);
-    try {
-      const response = await fetch(spriteManifestUrl, { cache: 'no-store' });
-      if (response.ok) referenceManifest = await response.json();
-    } catch {
-      referenceManifest = null;
-    }
-  }
-
   let manifest;
   try {
     manifest = validateZenbotRigManifest(rawManifest, {
       availableFiles: options.availableFiles,
-      expressionIds: options.expressionIds
-        ?? hasKeys(referenceManifest, 'expressions')
-        ?? ZENBOT_EXPRESSION_IDS,
-      motionIds: options.motionIds
-        ?? hasKeys(referenceManifest, 'motions')
-        ?? ZENBOT_MOTION_IDS,
-      expectedAliases: options.expectedAliases
-        ?? (referenceManifest?.expressionAliases && typeof referenceManifest.expressionAliases === 'object'
-          ? referenceManifest.expressionAliases
-          : null),
+      expressionIds: options.expressionIds ?? ZENBOT_EXPRESSION_IDS,
+      motionIds: options.motionIds ?? ZENBOT_MOTION_IDS,
+      expectedAliases: options.expectedAliases,
       expectedDrawing: options.expectedDrawing,
     });
   } catch (cause) {
@@ -1342,17 +1313,22 @@ export async function createZenbotRigFigure(options = {}) {
       states = poseToState(pose, manifest, expressionTransition ? faceMix : 0);
     }
 
-    const expressionId = chooseZenbotRigExpression(expressionFace ?? faceName, manifest);
+    if (frame.interaction && !motionEvaluator) {
+      if (states.hair_back) states.hair_back.ty = targetPose.hairY ?? 0;
+      if (states.skirt) states.skirt.ty = targetPose.skirtY ?? 0;
+    }
+    const expressionId = chooseZenbotRigExpression(frame.interaction?.face ?? expressionFace ?? faceName, manifest);
     if (expressionId) requestExpression(expressionId);
     if (state === 'ready') updateExpressionTransition();
 
     if (state !== 'ready') return;
     try {
       anchorZenbotHair(states, hairBinding);
-      const walking = frame.mode === 'walk' || frame.mode === 'run';
+      const walking = !frame.interaction && (frame.mode === 'walk' || frame.mode === 'run');
       if (walking) lastGaitRun = frame.mode === 'run';
       const gaitTarget = walking ? smooth(finiteOr(frame.modeT, 0) / 0.2) : 0;
       gaitWeight = walking ? gaitTarget : ['idle', 'look'].includes(frame.mode) ? Math.max(0, gaitWeight - dt / 0.18) : 0;
+      if (frame.interaction) gaitWeight = 0;
       if (gaitWeight > 0) {
         const phase = Number.isFinite(frame.gaitPhase) ? frame.gaitPhase * Math.PI * 2 : finiteOr(frame.modeT, 0) * Math.PI * 2 * (lastGaitRun ? 4.4 : 2.1);
         const feet = sampleZenbotGait(frame, phase, lastGaitRun, gaitWeight);
@@ -1502,6 +1478,7 @@ export async function createZenbotRigFigure(options = {}) {
         renderer: 'rig',
         state,
         motionEngine: motionEvaluator ? 'zenbot-rig-motions' : 'builtin',
+        expression: currentExpression.id,
         draws,
         contextLosses,
         parts: manifest.parts.length,

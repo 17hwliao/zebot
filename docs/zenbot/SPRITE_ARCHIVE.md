@@ -1,3 +1,32 @@
+# Zenbot 精灵渲染器归档
+
+基线 `4c4c836eaf0fae8bbb1f9c0cece2e8cf46da2e88` · [Issue #1](https://github.com/17hwliao/zebot/issues/1)
+
+下方代码来自移除前的工作区，包含基线之后的交互适配。此文档与精灵原画不进入便携包。
+当前 Zenbot 使用 WebGL 分件 Rig。欢迎页独立使用 `rig/portrait.png`。
+
+## 结构与恢复
+
+原渲染器遵循 kit/body.js 的 Figure 契约，用两层 SVG image 按绘制基准对齐脚底，动作优先，尾帧保持与交叉淡入均为 140ms。LRU 缓存与预加载配合清单选择动作和表情。
+
+1. 将下方源码、测试还原至对应路径，核对清单与保留的 19 张 expressions、18 张 motions 原画。校验器在 `src/renderer/characters/zenbot-manifest.js`。
+2. 对照基线恢复主进程清单校验、配置迁移、菜单与渲染入口。共享动作选择已迁至 zenbot-rig-motions.js，重新接入时应复用单一实现。
+3. 仅在恢复发行支持时调整 package-filter.mjs 及静态资源映射，回归动作、校准、换肤与无 WebGL 环境，检查便携包中的资源路径。
+
+## 后续优化
+
+- [ ] 待机呼吸、眨眼与口型叠层
+- [ ] 提起、上抛、伞降、着陆映射专属原画
+- [ ] 大姿势改用 65ms 挤压切换，避免重影
+- [ ] 缓存上限从 10 提至 48，空闲预解码
+- [ ] 引入皮肤目录或 SVG 配色滤镜
+- [ ] 支持可选 frames 和 fps，兼容单帧
+
+## src/renderer/figures/zenbot.js
+
+SHA-256 C105FC9B87644A5ED8435EFE65C7E2743D851D7573A522DBDBC0DFA13F3113F1
+
+~~~~js
 import {
   ZENBOT_EXPRESSION_IDS,
   resolveZenbotAsset,
@@ -447,6 +476,14 @@ export async function createZenbotFigure(options = {}) {
     let sx = 1;
     let sy = 1;
 
+    const interaction = frame.interaction;
+    if (interaction) {
+      const sway = Math.sin(t * 4) * (interaction.motion ?? 1);
+      if (interaction.kind === 'held') rot += (interaction.swingAngle ?? 0) * .07;
+      if (interaction.kind === 'peek') ty += (interaction.microHeadY ?? 0) * .5;
+      if (interaction.kind === 'air') rot += sway * 2;
+      if (interaction.kind === 'landing') sy *= 1 - (interaction.landingK ?? 0) * .09;
+    }
     if (mode === 'walk') ty -= Math.abs(Math.sin(t * 10.5)) * 1.4;
     else if (mode === 'run') ty -= Math.abs(Math.sin(t * 17.5)) * 2.2;
     else if (mode === 'dance') {
@@ -557,7 +594,7 @@ export async function createZenbotFigure(options = {}) {
     } else if (heldMotion && displayTime >= heldMotionUntil) {
       heldMotion = null;
     }
-    const activeMotion = motion ?? heldMotion;
+    const activeMotion = frame.interaction ? null : motion ?? heldMotion;
 
     updateSpriteTransform({ ...frame, t, dt }, activeMotion);
     updateTransition();
@@ -567,7 +604,7 @@ export async function createZenbotFigure(options = {}) {
       return;
     }
 
-    const expressionId = chooseZenbotExpression(faceName, manifest.expressionAliases);
+    const expressionId = chooseZenbotExpression(frame.interaction?.face ?? faceName, manifest.expressionAliases);
     const asset = manifest.expressions[expressionId]
       ?? manifest.expressions[manifest.defaultExpression]
       ?? manifest.expressions.neutral;
@@ -685,3 +722,181 @@ export async function createZenbotFigure(options = {}) {
     get manifest() { return copyJson(manifest); },
   };
 }
+
+~~~~
+
+## assets/characters/zenbot/manifest.json
+
+SHA-256 AD3AB9AE43B5CD8B59293E5FF0790ADE0AD5F8166B7924C88FDB8E4925F0450E
+
+~~~~json
+{
+  "schemaVersion": 1,
+  "id": "zenbot",
+  "name": "zenbot",
+  "license": "user-owned-local",
+  "drawing": {
+    "logoHeight": 292,
+    "centerX": 128,
+    "feetY": 256,
+    "referenceCanvas": [1117, 1409]
+  },
+  "defaults": {
+    "bubbleAnchor": [128, -58],
+    "hit": [128, 118, 142],
+    "extent": [-28, -72, 284, 256],
+    "accent": "#63d8ff",
+    "eye": "#4fd6ff"
+  },
+  "timing": {
+    "crossfadeMs": 140,
+    "motionTailMs": 140,
+    "turnMs": 420,
+    "expressionSeconds": 0.9,
+    "preload": [
+      "expression:happy",
+      "motion:nod",
+      "motion:look",
+      "motion:wave",
+      "motion:walk",
+      "motion:jump"
+    ]
+  },
+  "expressionAliases": {
+    "listening": "neutral",
+    "sleep": "sleepy",
+    "content": "happy",
+    "waking": "sleepy",
+    "squeeze": "neutral",
+    "bowing": "happy",
+    "dragged": "scared",
+    "run": "determined",
+    "dizzy": "confused"
+  },
+  "expressions": {
+    "neutral": { "file": "expressions/neutral.png" },
+    "happy": { "file": "expressions/happy.png" },
+    "wink": { "file": "expressions/wink.png" },
+    "love": { "file": "expressions/love.png" },
+    "shy": { "file": "expressions/shy.png" },
+    "surprised": { "file": "expressions/surprised.png" },
+    "angry": { "file": "expressions/angry.png" },
+    "sad": { "file": "expressions/sad.png" },
+    "sleepy": { "file": "expressions/sleepy.png" },
+    "thinking": { "file": "expressions/thinking.png" },
+    "smug": { "file": "expressions/smug.png" },
+    "pout": { "file": "expressions/pout.png" },
+    "worried": { "file": "expressions/worried.png" },
+    "determined": { "file": "expressions/determined.png" },
+    "flustered": { "file": "expressions/flustered.png" },
+    "scared": { "file": "expressions/scared.png" },
+    "excited": { "file": "expressions/excited.png" },
+    "cry": { "file": "expressions/cry.png" },
+    "confused": { "file": "expressions/confused.png" }
+  },
+  "motions": {
+    "stand": { "file": "motions/stand.png", "seconds": 1.2 },
+    "jump": { "file": "motions/jump.png", "seconds": 1.2 },
+    "hop": { "file": "motions/hop.png", "seconds": 0.9, "scale": 1.24 },
+    "look": { "file": "motions/look.png", "seconds": 2.7 },
+    "turn": { "file": "motions/turn.png", "seconds": 0.4, "offsetX": 10 },
+    "nod": { "file": "motions/nod.png", "seconds": 0.8 },
+    "shake": { "file": "motions/shake.png", "seconds": 0.8 },
+    "spin": { "file": "motions/spin.png", "seconds": 0.8 },
+    "sit": { "file": "motions/sit.png", "seconds": 0.8, "lasting": true },
+    "sleep": { "file": "motions/sleep.png", "seconds": 0.8, "lasting": true },
+    "dizzy": { "file": "motions/dizzy.png", "seconds": 3.2 },
+    "walk": { "file": "motions/walk.png", "seconds": 12 },
+    "run": { "file": "motions/run.png", "seconds": 12 },
+    "wave": { "file": "motions/wave.png", "seconds": 1.7 },
+    "bow": { "file": "motions/bow.png", "seconds": 1.7 },
+    "shiver": { "file": "motions/shiver.png", "seconds": 1.9 },
+    "flap": { "file": "motions/flap.png", "seconds": 1.5, "scale": 1.18 },
+    "dance": { "file": "motions/dance.png", "seconds": 3.4 }
+  }
+}
+
+~~~~
+
+## tests/zenbot-figure.test.js
+
+SHA-256 0194F270D4237819F1DD4AC5071DA2A570B570415B0C4D0F9385C7E2CFE9C65E
+
+~~~~js
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  ZENBOT_GESTURES,
+  ZENBOT_PARTICLES,
+  chooseZenbotExpression,
+  chooseZenbotMotion,
+  createZenbotFigure,
+} from '../src/renderer/figures/zenbot.js';
+
+test('zenbot figure module imports in Node and exposes its pure selectors', () => {
+  assert.equal(typeof chooseZenbotExpression, 'function');
+  assert.equal(typeof chooseZenbotMotion, 'function');
+  assert.equal(typeof createZenbotFigure, 'function');
+  assert.equal(typeof globalThis.document, 'undefined');
+  assert.deepEqual(ZENBOT_GESTURES, ['nod', 'shake', 'spin', 'wave', 'bow', 'shiver', 'flap']);
+  assert.deepEqual(ZENBOT_PARTICLES, {
+    heart: false,
+    z: false,
+    tear: false,
+    note: false,
+  });
+});
+
+test('expressions follow the kit face names and manifest aliases', () => {
+  const aliases = {
+    listening: 'neutral',
+    sleep: 'sleepy',
+    content: 'happy',
+    waking: 'sleepy',
+    dragged: 'scared',
+  };
+  assert.equal(chooseZenbotExpression('happy', aliases), 'happy');
+  assert.equal(chooseZenbotExpression('listening', aliases), 'neutral');
+  assert.equal(chooseZenbotExpression('sleep', aliases), 'sleepy');
+  assert.equal(chooseZenbotExpression('waking', aliases), 'sleepy');
+  assert.equal(chooseZenbotExpression('dragged', aliases), 'scared');
+  assert.equal(chooseZenbotExpression('not-a-face', aliases), 'neutral');
+  assert.equal(chooseZenbotExpression(undefined, aliases), 'neutral');
+});
+
+test('gestures win over the current body mode', () => {
+  for (const kind of ZENBOT_GESTURES) {
+    assert.equal(chooseZenbotMotion({ mode: 'walk', gesture: { kind, k: 0.4 } }), kind);
+  }
+});
+
+test('body modes map to the matching zenbot keyframe', () => {
+  assert.equal(chooseZenbotMotion({ mode: 'walk' }), 'walk');
+  assert.equal(chooseZenbotMotion({ mode: 'run' }), 'run');
+  assert.equal(chooseZenbotMotion({ mode: 'look' }), 'look');
+  assert.equal(chooseZenbotMotion({ mode: 'sit' }), 'sit');
+  assert.equal(chooseZenbotMotion({ mode: 'sleep' }), 'sleep');
+  assert.equal(chooseZenbotMotion({ mode: 'dizzy' }), 'dizzy');
+  assert.equal(chooseZenbotMotion({ mode: 'dance' }), 'dance');
+  assert.equal(chooseZenbotMotion({ mode: 'air' }), 'jump');
+  assert.equal(chooseZenbotMotion({ mode: 'wake' }), 'stand');
+  assert.equal(chooseZenbotMotion({ mode: 'idle' }), null);
+});
+
+test('crouch distinguishes a full jump from a small hop by jump speed', () => {
+  assert.equal(chooseZenbotMotion({ mode: 'crouch', jumpV: 720 }), 'jump');
+  assert.equal(chooseZenbotMotion({ mode: 'crouch', jumpV: 480 }), 'hop');
+  assert.equal(chooseZenbotMotion({ mode: 'crouch' }), 'hop');
+});
+
+test('a facing change asks for the turn keyframe when nothing else is playing', () => {
+  assert.equal(chooseZenbotMotion({ mode: 'idle' }, { turn: true }), 'turn');
+  assert.equal(chooseZenbotMotion({ mode: 'walk' }, { turn: true }), 'walk');
+  assert.equal(chooseZenbotMotion({ mode: 'idle', gesture: { kind: 'nod', k: 0.2 } }, { turn: true }), 'nod');
+});
+
+test('factory rejects cleanly instead of touching document during Node import', async () => {
+  await assert.rejects(createZenbotFigure(), /requires a DOM document/);
+});
+
+~~~~
