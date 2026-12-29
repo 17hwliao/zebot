@@ -38,6 +38,7 @@ export const DEFAULT_CONFIG = {
     autostart: false,
   },
   companion: { firstMetAt: '' },
+  updates: { autoCheck: true },
   privacy: {
     parachuteScreenGlance: false,
     persistAudio: false,
@@ -78,8 +79,12 @@ function companionPreferences(value) {
   const first = value?.companion?.firstMetAt;
   const valid = typeof first === 'string' && Number.isFinite(Date.parse(first)) && Date.parse(first) <= Date.now();
   const privacy = value?.privacy;
+  const updates = value?.updates;
   return {
     companion: { firstMetAt: valid ? new Date(first).toISOString() : '' },
+    updates: {
+      autoCheck: updates?.autoCheck === false ? false : true,
+    },
     privacy: {
       ...DEFAULT_CONFIG.privacy,
       ...(privacy && typeof privacy === 'object' && !Array.isArray(privacy) ? privacy : {}),

@@ -247,6 +247,13 @@ footer { border-top:2px solid var(--pf-border); padding:6px 0; flex:none; color:
 #view-settings #settings-close { flex:.55 }
 #api-status { max-height:38px; overflow:auto; overflow-wrap:anywhere; margin:0 0 5px }
 #api-status.ok { color:var(--pf-positive) }
+#update-box { border-top:1px dashed var(--pf-rule); padding-top:8px; display:flex; flex-direction:column; gap:6px }
+.update-head { justify-content:space-between }
+.update-meta { font-size:12px; color:var(--pf-text) }
+#update-status.ok { color:var(--pf-positive) }
+#update-status.bad { color:var(--pf-negative) }
+#update-notes { font-size:11px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; border-left:3px solid var(--pf-accent); padding-left:7px; max-height:76px; overflow:auto }
+#update-actions button { font-size:11px; min-height:27px; padding:3px 9px }
 @media(prefers-reduced-motion:reduce) {
   * { animation:none!important; transition:none!important; scroll-behavior:auto!important }
   button:enabled:active { transform:none }

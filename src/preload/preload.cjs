@@ -84,6 +84,7 @@ const companionMethods = [
   'choose-folder', 'choose-images', 'import-attachment', 'remove-attachment', 'transcribe', 'settings',
   'connect', 'disconnect', 'search-workspaces', 'use-workspace', 'hide',
   'api-settings', 'api-test', 'api-models', 'open-external', 'memory-clear',
+  'update-status', 'update-check', 'update-download', 'update-install', 'update-open-release',
 ];
 const companionApi = Object.fromEntries(companionMethods.map((method) => [method, (payload) => ipcRenderer.invoke(`companion:${method}`, payload)]));
 companionApi.onEvent = (callback) => {

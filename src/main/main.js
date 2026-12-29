@@ -39,6 +39,11 @@ import {
   normalizeApiConfig as normalizeProviderApiConfig,
   publicApiConfig,
 } from './api-provider.js';
+import {
+  AppUpdater,
+  RELEASES_PAGE_URL,
+  isAllowedReleaseUrl,
+} from './updater.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rawArgs = process.argv.slice(1);
@@ -112,6 +117,9 @@ let tray = null;
 let server = null;
 let runtime = null;
 let voice = null;
+let updater = null;
+let updateCheckTimer = null;
+let appVersion = '0.1.0';
 let config = null;
 let latestUpdate = null;
 let lastHit = false;
@@ -564,6 +572,7 @@ function createTray() {
 }
 
 function chatMenu(surface) {
+  const latest = updater?.status()?.hasUpdate ? `（发现 v${updater.status().latestVersion}）` : `（v${appVersion}）`;
   return [
     { label: '打开袖珍聊天    Ctrl+Alt+C', click: () => { void openChat(); } },
     { label: '人物大小', submenu: [
@@ -571,9 +580,18 @@ function chatMenu(surface) {
       { label: '缩小', click: () => { void setPetScale({ delta: -0.1 }); } },
       { label: '恢复 70%', click: () => { void setPetScale({ scale: 0.7 }); } },
     ] },
+    { label: `检查更新${latest}`, click: () => { void openUpdatesPanel(); } },
     { type: 'separator' },
     ...buildMenuModel(menuState(surface)),
   ];
+}
+
+async function openUpdatesPanel() {
+  await openChat();
+  if (chatWindow && !chatWindow.isDestroyed()) {
+    chatWindow.webContents.send('companion:event', { method: 'ui/open-updates', params: {} });
+  }
+  void updater?.check();
 }
 
 function positionChat(win) {
@@ -717,9 +735,28 @@ function registerChat() {
     bootstrap: async () => ({ ...await chat.bootstrap(), defaultCwd: app.getAppPath(),
       petGravity: config.window.petGravity,
       parachuteScreenGlance: config.privacy.parachuteScreenGlance,
+      updatesAutoCheck: config.updates?.autoCheck !== false,
+      appVersion,
+      update: updater?.status() ?? null,
       petScale: config.window.petScale, startup: app.getLoginItemSettings(loginOptions).openAtLogin,
       chatScene: config.window.chatScene,
       pinned: chatWindow?.isAlwaysOnTop() ?? true, muted: config.window.chatMuted, api: apiPayload() }),
+    'update-status': () => updater?.status() ?? null,
+    'update-check': () => updater ? updater.check() : null,
+    'update-download': () => {
+      if (!updater) throw new Error('更新服务未就绪');
+      return updater.download();
+    },
+    'update-install': () => {
+      if (!updater) throw new Error('更新服务未就绪');
+      return updater.install();
+    },
+    'update-open-release': async (payload) => {
+      const target = typeof payload?.url === 'string' && payload.url ? payload.url : (updater?.status()?.releaseUrl || RELEASES_PAGE_URL);
+      if (!isAllowedReleaseUrl(target)) throw new Error('不允许打开该发布页链接');
+      await shell.openExternal(target);
+      return { ok: true };
+    },
     connect: (payload) => chat.connect(payload),
     disconnect: () => chat.disconnect(),
     'api-settings': (patch) => queueConfigTask(async () => {
@@ -800,7 +837,14 @@ function registerChat() {
     'remove-attachment': ({ id }) => chat.removeAttachment(id),
     transcribe: ({ id }) => chat.transcribe(id),
     settings: async (payload) => {
-      const { petGravity, pinned, startup, muted, chatScene, parachuteScreenGlance } = payload && typeof payload === 'object' ? payload : {};
+      const { petGravity, pinned, startup, muted, chatScene, parachuteScreenGlance, updatesAutoCheck } = payload && typeof payload === 'object' ? payload : {};
+      if (typeof updatesAutoCheck === 'boolean') {
+        await queueConfigTask(async () => {
+          const updates = { ...(config.updates ?? {}), autoCheck: updatesAutoCheck };
+          await persistConfig({ ...config, updates });
+          config.updates = updates;
+        });
+      }
       if (typeof parachuteScreenGlance === 'boolean') {
         if (!parachuteScreenGlance) {
           disablingGlance = true;
@@ -830,6 +874,7 @@ function registerChat() {
         ...loginOptions, openAtLogin: startup, name: 'ZenbotCodexPet',
       });
       return { petGravity: config.window.petGravity, chatScene: config.window.chatScene, parachuteScreenGlance: config.privacy.parachuteScreenGlance,
+        updatesAutoCheck: config.updates?.autoCheck !== false,
         pinned: chatWindow?.isAlwaysOnTop() ?? false, startup: app.getLoginItemSettings(loginOptions).openAtLogin };
     },
   };
@@ -944,7 +989,27 @@ function persistCalibration(value) {
 }
 
 async function boot() {
+  try {
+    const pkg = JSON.parse(await fs.readFile(path.join(__dirname, '../../package.json'), 'utf8'));
+    if (typeof pkg?.version === 'string' && pkg.version.trim()) appVersion = pkg.version.trim();
+  } catch {
+    appVersion = app.getVersion() || '0.1.0';
+  }
   config = await decryptStoredApiKey(await loadConfig(app.getPath('userData'), { storage: safeStorage }));
+  updater = new AppUpdater({
+    currentVersion: appVersion,
+    userData: app.getPath('userData'),
+    execPath: process.execPath,
+    appPath: app.getAppPath(),
+    onQuitForUpdate: () => app.quit(),
+    showItemInFolder: (target) => shell.showItemInFolder(target),
+  });
+  updater.on('status', (status) => {
+    if (chatWindow && !chatWindow.isDestroyed()) {
+      chatWindow.webContents.send('companion:event', { method: 'update/status', params: status });
+    }
+    rebuildTrayMenu();
+  });
   if (!config.companion.firstMetAt) {
     config.companion.firstMetAt = new Date().toISOString();
     await persistConfig(config).catch(() => console.warn('[codex-pet] 无法保存首次相识日期'));
@@ -1061,6 +1126,12 @@ async function boot() {
 
   createTray();
   if (args.has('--chat')) await openChat();
+  if (config.updates?.autoCheck !== false && !SCREENSHOT && !ACCEPTANCE && !MOCK && process.env.ZENBOT_NO_AUTO_UPDATE !== '1') {
+    updateCheckTimer = setTimeout(() => {
+      updateCheckTimer = null;
+      void updater?.check();
+    }, 8000);
+  }
 
   globalShortcut.register('CommandOrControl+Alt+Space', () => {
     runtime?.input({ type: 'voice.wake', keyword: 'hotkey' });
@@ -1089,6 +1160,11 @@ async function settleShutdownTask(label, task) {
 
 function stopLocalServices() {
   globalShortcut.unregisterAll();
+  if (updateCheckTimer) {
+    clearTimeout(updateCheckTimer);
+    updateCheckTimer = null;
+  }
+  updater?.cleanup();
   runtime?.stop();
   voice?.stop();
   if (tray && !tray.isDestroyed()) tray.destroy();

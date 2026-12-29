@@ -253,3 +253,12 @@ test('pet gravity clamps, rounds and persists independently of scale', async t =
   await saveConfig(dir, config);
   assert.equal((await loadConfig(dir)).window.petGravity, 1.7);
 });
+
+test('updates.autoCheck defaults to true and persists explicit false safely', async t => {
+  const dir = await temporaryConfig(t, {});
+  const config = await loadConfig(dir);
+  assert.equal(config.updates.autoCheck, true);
+  config.updates = { autoCheck: false };
+  await saveConfig(dir, config);
+  assert.equal((await loadConfig(dir)).updates.autoCheck, false);
+});
