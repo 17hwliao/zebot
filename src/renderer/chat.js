@@ -563,6 +563,13 @@ function renderRequests() {
 function receive(message) {
   const { method, params = {} } = message;
   if (method === 'ui/hidden') { revealKey(false); if (state.recording?.state === 'recording') state.recording.stop(); return; }
+  if (method === 'update/status') { renderUpdateStatus(params); return; }
+  if (method === 'ui/open-updates') {
+    if (state.view !== 'settings') openApiSettings('settings-toggle');
+    elements['local-settings'].open = true;
+    elements['update-box'].scrollIntoView({ block: 'nearest' });
+    return;
+  }
   if (method === 'connection/lost') {
     state.backend.connected = false;
     for (const threadId of state.active.keys()) state.uncertain.add(threadId);
@@ -813,6 +820,14 @@ async function bootstrap() {
       elements['screen-glance'].checked = result.parachuteScreenGlance === true;
       elements['screen-glance'].disabled = false;
     }
+    if (typeof result.appVersion === 'string' && result.appVersion) {
+      elements['app-version'].textContent = `v${result.appVersion}`;
+    }
+    if (!autoUpdateSaving) {
+      elements['auto-check-updates'].checked = result.updatesAutoCheck !== false;
+      elements['auto-check-updates'].disabled = false;
+    }
+    if (result.update) renderUpdateStatus(result.update);
     elements.connection.textContent = state.backend.label; elements.connection.className = state.backend.connected ? 'online' : '';
     if (typeof result.petScale === 'number') elements['pet-scale'].textContent = `${Math.round(result.petScale * 100)}%`;
     restoreDraft();
@@ -994,6 +1009,134 @@ window.pet.onGravity(value => {
   gravitySlider.value = value;
   gravitySlider.disabled = false;
   displayGravity();
+});
+
+let autoUpdateSaving = false;
+let latestUpdateState = null;
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderUpdateStatus(info) {
+  if (!info || typeof info !== 'object') return;
+  latestUpdateState = info;
+  if (info.currentVersion) elements['app-version'].textContent = `v${info.currentVersion}`;
+  const statusEl = elements['update-status'];
+  const notesEl = elements['update-notes'];
+  const actionsEl = elements['update-actions'];
+  const checkBtn = elements['update-check'];
+  const downloadBtn = elements['update-download'];
+  const installBtn = elements['update-install'];
+  const busy = ['checking', 'downloading', 'verifying', 'applying'].includes(info.status);
+
+  checkBtn.disabled = busy;
+  checkBtn.setAttribute('aria-busy', String(info.status === 'checking'));
+  downloadBtn.disabled = busy;
+  installBtn.disabled = busy;
+  statusEl.className = 'muted';
+
+  if (info.status === 'checking') {
+    statusEl.textContent = '正在检查 GitHub 最新版本…';
+  } else if (info.status === 'up-to-date') {
+    statusEl.textContent = `已是最新版本 v${info.currentVersion}`;
+    statusEl.classList.add('ok');
+  } else if (info.status === 'available') {
+    const sizeText = info.asset?.size ? `（${formatBytes(info.asset.size)}）` : '';
+    statusEl.textContent = `发现新版本 v${info.latestVersion}${sizeText}`;
+    statusEl.classList.add('ok');
+  } else if (info.status === 'downloading') {
+    const downloaded = formatBytes(info.downloadedBytes);
+    const total = formatBytes(info.totalBytes);
+    const detail = total ? `${downloaded} / ${total}` : downloaded;
+    statusEl.textContent = `正在下载 v${info.latestVersion}… ${info.progress || 0}%${detail ? `（${detail}）` : ''}`;
+  } else if (info.status === 'verifying') {
+    statusEl.textContent = '正在校验 SHA-256 完整性…';
+  } else if (info.status === 'ready') {
+    statusEl.textContent = info.sha256Verified
+      ? `v${info.latestVersion} 已下载并通过 SHA-256 校验`
+      : `v${info.latestVersion} 已下载完成，准备安装`;
+    statusEl.classList.add('ok');
+  } else if (info.status === 'applying') {
+    statusEl.textContent = `正在应用更新至 v${info.latestVersion} 并重启…`;
+  } else if (info.status === 'error') {
+    statusEl.textContent = info.error || '检查更新失败，请稍后重试';
+    statusEl.classList.add('bad');
+  } else {
+    statusEl.textContent = '点击检查 GitHub 最新正式版';
+  }
+
+  if (info.hasUpdate && info.notes) {
+    notesEl.textContent = info.notes;
+    notesEl.hidden = false;
+  } else {
+    notesEl.textContent = '';
+    notesEl.hidden = true;
+  }
+
+  const canDownload = Boolean(info.hasUpdate && info.asset && !['ready', 'applying'].includes(info.status));
+  const canInstall = Boolean(info.status === 'ready' && info.downloadedPath);
+  downloadBtn.hidden = !canDownload;
+  installBtn.hidden = !canInstall;
+  installBtn.textContent = info.portableMode ? '重启并更新' : '打开安装包';
+  actionsEl.hidden = !(info.hasUpdate || canInstall);
+}
+
+elements['auto-check-updates'].addEventListener('change', async ({ target }) => {
+  if (autoUpdateSaving || target.disabled) return;
+  const enabled = target.checked;
+  autoUpdateSaving = target.disabled = true;
+  try {
+    const result = await api.settings({ updatesAutoCheck: enabled });
+    if (result.updatesAutoCheck !== enabled) throw new Error('更新设置未保存');
+  } catch (error) {
+    target.checked = !enabled;
+    showError(error);
+  } finally {
+    autoUpdateSaving = target.disabled = false;
+  }
+});
+
+elements['update-check'].addEventListener('click', async () => {
+  try {
+    const result = await api['update-check']();
+    if (result) renderUpdateStatus(result);
+  } catch (error) {
+    elements['update-status'].textContent = error.message;
+    elements['update-status'].className = 'muted bad';
+  }
+});
+
+elements['update-download'].addEventListener('click', async () => {
+  try {
+    const result = await api['update-download']();
+    if (result) renderUpdateStatus(result);
+  } catch (error) {
+    elements['update-status'].textContent = error.message;
+    elements['update-status'].className = 'muted bad';
+  }
+});
+
+elements['update-install'].addEventListener('click', async () => {
+  try {
+    const result = await api['update-install']();
+    if (result?.message) {
+      elements['update-status'].textContent = result.message;
+      elements['update-status'].className = 'muted ok';
+    }
+  } catch (error) {
+    elements['update-status'].textContent = error.message;
+    elements['update-status'].className = 'muted bad';
+  }
+});
+
+elements['update-release'].addEventListener('click', () => {
+  const url = latestUpdateState?.releaseUrl;
+  void api['update-open-release']({ url }).catch(() => {
+    elements['update-status'].textContent = '未能打开发布页';
+    elements['update-status'].className = 'muted bad';
+  });
 });
 
 let glanceSaving = false;

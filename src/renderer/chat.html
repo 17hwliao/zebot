@@ -162,6 +162,20 @@
         <p id="glance-note" class="muted">开启后，缓降时会将桌宠所在屏幕的截图发送给当前 API，至少间隔 45 秒。本机不保存截图。</p>
         <label for="model">本次对话模型</label>
         <select id="model" disabled><option value="">沿用 API 设置</option></select>
+        <div id="update-box">
+          <div class="row update-head">
+            <span class="update-meta">当前版本 <strong id="app-version">v0.2.0</strong></span>
+            <button type="button" class="pf-btn--secondary" id="update-check">检查更新</button>
+          </div>
+          <label><input type="checkbox" id="auto-check-updates" checked>启动时静默检查新版本</label>
+          <p id="update-status" class="muted" role="status">点击检查 GitHub 最新正式版</p>
+          <p id="update-notes" class="muted" hidden></p>
+          <div class="row" id="update-actions" hidden>
+            <button type="button" class="pf-btn--primary" id="update-download" hidden>下载更新</button>
+            <button type="button" class="pf-btn--primary" id="update-install" hidden>重启并更新</button>
+            <button type="button" class="pf-btn--ghost" id="update-release">发布页 ↗</button>
+          </div>
+        </div>
         <div class="row"><button type="button" class="pf-btn--secondary" id="audio-file">上传语音文件</button><button type="button" class="pf-btn--danger" id="memory-clear">清空本地记忆</button></div>
       </details>
     </div>

@@ -77,11 +77,15 @@ execFileSync('powershell.exe', [
 
 const zipBytes = await fs.readFile(ZIP_PATH);
 const sha256 = crypto.createHash('sha256').update(zipBytes).digest('hex');
+const sumsPath = path.join(DIST_DIR, 'SHA256SUMS.txt');
+await fs.writeFile(sumsPath, `${sha256}  ${path.basename(ZIP_PATH)}\n`, 'utf8');
 const sizeMb = (zipBytes.length / (1024 * 1024)).toFixed(2);
 console.log(JSON.stringify({
   ok: true,
+  version: VERSION,
   exe: path.join(STAGE_DIR, 'Zenbot.exe'),
   zip: ZIP_PATH,
+  sha256Sums: sumsPath,
   sizeMb: Number(sizeMb),
   sha256,
 }, null, 2));
