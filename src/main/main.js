@@ -1,12 +1,14 @@
-import { app, BrowserWindow, ipcMain, screen, globalShortcut, Menu, Tray, nativeImage, dialog, session, shell, safeStorage } from 'electron';
+import { app, BrowserWindow, desktopCapturer, ipcMain, screen, globalShortcut, Menu, Tray, nativeImage, dialog, session, shell, safeStorage } from 'electron';
+import { sanitizeGlanceText } from '../renderer/parachute-tags.js';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { startStaticServer } from './server.js';
 import {
   loadConfig,
   normalizeCalibration,
   normalizeChatScene,
+  normalizePetGravity,
   normalizeCharacterConfig,
   publicConfig,
   saveConfig,
@@ -14,10 +16,8 @@ import {
 import {
   DEFAULT_SKIN,
   FIGURE_TERMINAL,
-  FIGURE_XINGYIN,
   FIGURE_ZENBOT,
   buildMenuModel,
-  skinListFromManifest,
 } from './menu-model.js';
 import { PetRuntime } from './runtime.js';
 import {
@@ -27,6 +27,7 @@ import {
 import { VoiceService } from '../voice/index.js';
 import { CompanionService } from './companion-service.js';
 import { normalizePetScale, pocketBounds, pocketSide } from './pocket-layout.js';
+import { normalizePetControlInput } from '../core/pet-capabilities.js';
 import {
   clampAnchorToWorkArea,
   resolveActiveDisplay,
@@ -60,14 +61,8 @@ if (PREVIEW_WORD_RAW && !PREVIEW_WORD) {
 
 const RENDERER_ROOT = path.join(__dirname, '../renderer');
 const CHARACTERS_ROOT = path.join(__dirname, '../../assets/characters');
-const XINGYIN_ROOT = path.join(CHARACTERS_ROOT, 'xingyin');
-const XINGYIN_MANIFEST = path.join(XINGYIN_ROOT, 'manifest.json');
-const XINGYIN_MANIFEST_MODULE = path.join(RENDERER_ROOT, 'characters/manifest.js');
-const XINGYIN_BASE_URL = '/characters/xingyin/';
 const ZENBOT_ROOT = path.join(CHARACTERS_ROOT, 'zenbot');
-const ZENBOT_MANIFEST = path.join(ZENBOT_ROOT, 'manifest.json');
 const ZENBOT_RIG_MANIFEST = path.join(ZENBOT_ROOT, 'rig/manifest.json');
-const ZENBOT_MANIFEST_MODULE = path.join(RENDERER_ROOT, 'characters/zenbot-manifest.js');
 const ZENBOT_BASE_URL = '/characters/zenbot/';
 const TERMINAL_LABEL = '终端机器人';
 const TERMINAL_ACCENT = '#6ee7b7';
@@ -87,12 +82,6 @@ const FIGURE_OVERRIDE = args.has('--zenbot') || args.has('--zenbot-rig')
   ? FIGURE_ZENBOT
   : figureName(argValue('figure')) ?? figureName(process.env.CODEX_PET_FIGURE);
 const PREVIEW_SKIN = argValue('skin')?.trim() || null;
-const ZENBOT_RENDERER_OVERRIDE = args.has('--zenbot-rig')
-  ? 'rig'
-  : ['sprite', 'rig', 'auto'].includes(argValue('zenbot-renderer'))
-    ? argValue('zenbot-renderer')
-    : null;
-
 app.setAppUserModelId('local.codex.pet');
 
 const gotLock = app.requestSingleInstanceLock();
@@ -132,6 +121,60 @@ let stageDisplayId = null;
 let chatSide = null;
 const SHUTDOWN_TIMEOUT_MS = 5000;
 
+let activeProjectId;
+let glanceRequest = null;
+let lastGlance = -Infinity;
+let disablingGlance = false;
+
+function parachuteMeta() {
+  const projects = chat.workspaces.projects;
+  const project = projects.find(item => item.id === activeProjectId) ?? projects[0];
+  let apiReady = false;
+  try {
+    chat.api.requireOpen();
+    apiReady = Boolean(chat.api.requireConfig());
+  } catch { /* Local fields work without credentials. */ }
+  return {
+    firstMetAt: config.companion.firstMetAt,
+    workspaceName: project?.name ?? '',
+    screenGlanceEnabled: config.privacy.parachuteScreenGlance === true,
+    apiReady,
+  };
+}
+
+function notifyParachute() {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pet:parachute-meta', parachuteMeta());
+}
+
+async function screenGlance() {
+  const meta = parachuteMeta();
+  if (disablingGlance || !meta.screenGlanceEnabled) return { ok: false, reason: 'disabled' };
+  if (!meta.apiReady) return { ok: false, reason: 'not-ready' };
+  if (glanceRequest || performance.now() - lastGlance < 45000) return { ok: false, reason: 'cooldown' };
+  const request = new AbortController();
+  glanceRequest = request;
+  lastGlance = performance.now();
+  let buffer;
+  try {
+    const displayId = String(stageDisplay().id);
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'], thumbnailSize: { width: 640, height: 360 },
+    });
+    request.signal.throwIfAborted();
+    const source = sources.find(s => s.display_id === displayId) ?? (sources.length === 1 && !sources[0].display_id ? sources[0] : null);
+    if (!source || source.thumbnail.isEmpty() || String(stageDisplay().id) !== displayId) throw new Error();
+    buffer = source.thumbnail.toPNG();
+    const text = sanitizeGlanceText(await chat.api.glanceImage({ buffer, mime: 'image/png', signal: request.signal }));
+    request.signal.throwIfAborted();
+    return text ? { ok: true, text } : { ok: false, reason: 'failed' };
+  } catch {
+    return { ok: false, reason: 'failed' };
+  } finally {
+    buffer?.fill(0);
+    glanceRequest = null;
+  }
+}
+
 function apiPayload() {
   let safe;
   try {
@@ -145,44 +188,24 @@ function apiPayload() {
   };
 }
 
-function configForDisk(source) {
-  const copy = structuredClone(source);
-  if (copy.api?.apiKey && safeStorage.isEncryptionAvailable()) {
-    copy.api.keyEncrypted = safeStorage.encryptString(copy.api.apiKey).toString('base64');
-    copy.api.apiKey = '';
-  }
-  return copy;
-}
-
 async function persistConfig(next) {
-  await saveConfig(app.getPath('userData'), configForDisk(next));
+  await saveConfig(app.getPath('userData'), next, { storage: safeStorage });
 }
 
-function decryptStoredApiKey(value) {
+async function decryptStoredApiKey(value) {
   if (!value?.api?.keyEncrypted) return value;
-  if (!safeStorage.isEncryptionAvailable()) return value;
+  // Keep the original ciphertext through unrelated preference writes if decryption fails.
+  value.api.apiKey = '';
   try {
-    value.api.apiKey = safeStorage.decryptString(Buffer.from(value.api.keyEncrypted, 'base64'));
-  } catch (error) {
-    console.error('[codex-pet] failed to decrypt API key', error.message);
-    value.api.apiKey = '';
+    if (!await safeStorage.isAsyncEncryptionAvailable()) return value;
+    const decrypted = await safeStorage.decryptStringAsync(Buffer.from(value.api.keyEncrypted, 'base64'));
+    value.api.apiKey = decrypted.result;
+    delete value.api.keyEncrypted;
+  } catch {
+    console.error('[codex-pet] failed to decrypt stored API key');
   }
-  delete value.api.keyEncrypted;
   return value;
 }
-
-let characterCatalog = {
-  valid: false,
-  manifest: null,
-  skins: [],
-  defaultSkin: DEFAULT_SKIN,
-};
-let zenbotCatalog = {
-  valid: false,
-  manifest: null,
-  label: 'zenbot',
-  accent: '#63d8ff',
-};
 
 let zenbotRigCatalog = {
   valid: false,
@@ -193,7 +216,7 @@ let zenbotRigCatalog = {
 let characterState = {
   figure: FIGURE_TERMINAL,
   skin: DEFAULT_SKIN,
-  zenbotRenderer: 'sprite',
+  zenbotRenderer: 'rig',
   label: TERMINAL_LABEL,
   accent: TERMINAL_ACCENT,
   calibration: { x: 0, y: 0, scale: 1 },
@@ -301,6 +324,7 @@ function createWindow() {
 
   win.webContents.on('did-finish-load', () => {
     win.webContents.send('pet:displays', displayAreasForWindow());
+    win.webContents.send('pet:gravity', config.window.petGravity);
     win.webContents.send('pet:panel', { open: Boolean(chatWindow?.isVisible()) });
     if (latestUpdate) win.webContents.send('pet:update', latestUpdate);
     if (SCREENSHOT) {
@@ -344,102 +368,6 @@ function createWindow() {
   return win;
 }
 
-async function collectAvailableFiles(root) {
-  const files = new Set();
-  async function visit(dir, prefix = '') {
-    let entries;
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        await visit(path.join(dir, entry.name), relative);
-      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.png')) {
-        files.add(relative);
-        files.add(entry.name);
-      }
-    }
-  }
-  await visit(root);
-  return files;
-}
-
-async function loadCharacterCatalog() {
-  try {
-    const raw = JSON.parse(await fs.readFile(XINGYIN_MANIFEST, 'utf8'));
-    const availableFiles = await collectAvailableFiles(XINGYIN_ROOT);
-    const module = await import(pathToFileURL(XINGYIN_MANIFEST_MODULE).href);
-    if (typeof module.validateCharacterManifest !== 'function') {
-      throw new Error('manifest module has no validateCharacterManifest export');
-    }
-    const manifest = module.validateCharacterManifest(raw, { availableFiles });
-    if (!manifest || typeof manifest !== 'object') {
-      throw new Error('validateCharacterManifest returned no manifest');
-    }
-    const skins = skinListFromManifest(manifest, module.getSkin);
-    if (!skins.length) throw new Error('manifest has no usable skins');
-
-    characterCatalog = {
-      valid: true,
-      manifest,
-      skins,
-      defaultSkin: typeof manifest.defaultSkin === 'string' ? manifest.defaultSkin : DEFAULT_SKIN,
-    };
-    console.log(`[codex-pet] xingyin manifest ready (${skins.length} skins)`);
-    if (skins.length !== 9) {
-      console.warn(`[codex-pet] xingyin exposes ${skins.length} skins; 9 were expected`);
-    }
-  } catch (error) {
-    characterCatalog = {
-      valid: false,
-      manifest: null,
-      skins: [],
-      defaultSkin: DEFAULT_SKIN,
-    };
-    console.error(
-      `[codex-pet] xingyin manifest unavailable, using terminal bot: ${error?.message ?? error}`,
-    );
-  }
-}
-
-async function loadZenbotCatalog() {
-  try {
-    const raw = JSON.parse(await fs.readFile(ZENBOT_MANIFEST, 'utf8'));
-    const availableFiles = await collectAvailableFiles(ZENBOT_ROOT);
-    const module = await import(pathToFileURL(ZENBOT_MANIFEST_MODULE).href);
-    if (typeof module.validateZenbotManifest !== 'function') {
-      throw new Error('zenbot manifest module has no validateZenbotManifest export');
-    }
-    const manifest = module.validateZenbotManifest(raw, { availableFiles });
-    if (!manifest || typeof manifest !== 'object') {
-      throw new Error('validateZenbotManifest returned no manifest');
-    }
-    zenbotCatalog = {
-      valid: true,
-      manifest,
-      label: typeof manifest.name === 'string' ? manifest.name : 'zenbot',
-      accent: manifest.defaults?.accent ?? '#63d8ff',
-    };
-    const expressions = Object.keys(manifest.expressions ?? {}).length;
-    const motions = Object.keys(manifest.motions ?? {}).length;
-    console.log(`[codex-pet] zenbot manifest ready (${expressions} expressions, ${motions} motions)`);
-    if (expressions !== 19 || motions !== 18) {
-      console.warn(`[codex-pet] zenbot exposes ${expressions}/${motions}; 19/18 were expected`);
-    }
-  } catch (error) {
-    zenbotCatalog = {
-      valid: false,
-      manifest: null,
-      label: 'zenbot',
-      accent: '#63d8ff',
-    };
-    console.error(`[codex-pet] zenbot manifest unavailable: ${error?.message ?? error}`);
-  }
-}
-
 async function loadZenbotRigCatalog() {
   try {
     const raw = JSON.parse(await fs.readFile(ZENBOT_RIG_MANIFEST, 'utf8'));
@@ -457,54 +385,30 @@ async function loadZenbotRigCatalog() {
   } catch (error) {
     zenbotRigCatalog = { valid: false, manifest: null, skins: [] };
     if (error?.code === 'ENOENT') {
-      console.log('[codex-pet] zenbot rig not installed; sprite remains the only renderer');
+      console.warn('[codex-pet] rig missing; using terminal bot');
     } else {
       console.error(`[codex-pet] zenbot rig manifest unavailable: ${error?.message ?? error}`);
     }
   }
 }
 
-function preferredSkinId() {
-  const skins = characterCatalog.valid ? characterCatalog.skins : [];
-  const preferred = skins.find((skin) => skin.id === characterCatalog.defaultSkin);
-  if (preferred) return preferred.id;
-  const muse = skins.find((skin) => skin.id === 'muse');
-  return muse?.id ?? skins[0]?.id ?? DEFAULT_SKIN;
-}
-
-function resolveSkinId(requested) {
-  if (!characterCatalog.valid || !characterCatalog.skins.length) return DEFAULT_SKIN;
-  const found = characterCatalog.skins.find((skin) => skin.id === requested);
-  if (found) return found.id;
-  const fallback = preferredSkinId();
-  if (requested) {
-    console.warn(`[codex-pet] skin "${requested}" is unavailable; using "${fallback}"`);
-  }
-  return fallback;
-}
-
-function characterFrom(figure, skin, calibration, zenbotRenderer = 'sprite') {
+function characterFrom(figure, skin, calibration) {
   const normalizedCalibration = normalizeCalibration(calibration);
-  const normalizedRenderer = zenbotRenderer === 'rig' || zenbotRenderer === 'auto'
-    ? zenbotRenderer
-    : 'sprite';
-  if (figure === FIGURE_ZENBOT && zenbotCatalog.valid) {
-    const resolvedSkin = zenbotRigCatalog.valid
-      ? resolveZenbotRigSkin(skin, zenbotRigCatalog.manifest)
-      : null;
+  if (figure === FIGURE_ZENBOT && zenbotRigCatalog.valid) {
+    const resolvedSkin = resolveZenbotRigSkin(skin, zenbotRigCatalog.manifest);
     return {
       figure: FIGURE_ZENBOT,
       skin: resolvedSkin?.id ?? normalizeCharacterConfig({ skin }).skin,
-      zenbotRenderer: normalizedRenderer,
-      label: resolvedSkin ? `${zenbotCatalog.label} · ${resolvedSkin.label}` : zenbotCatalog.label,
-      accent: resolvedSkin?.accent ?? zenbotCatalog.accent,
+      zenbotRenderer: 'rig',
+      label: resolvedSkin ? `zenbot · ${resolvedSkin.label}` : 'zenbot',
+      accent: resolvedSkin?.accent ?? '#63d8ff',
       calibration: normalizedCalibration,
     };
   }
   return {
     figure: FIGURE_TERMINAL,
     skin: normalizeCharacterConfig({ skin }).skin,
-    zenbotRenderer: normalizedRenderer,
+    zenbotRenderer: 'rig',
     label: TERMINAL_LABEL,
     accent: TERMINAL_ACCENT,
     calibration: normalizedCalibration,
@@ -514,26 +418,12 @@ function characterFrom(figure, skin, calibration, zenbotRenderer = 'sprite') {
 function initialCharacter() {
   const stored = normalizeCharacterConfig(config.character);
   let figure = FIGURE_OVERRIDE ?? stored.figure;
-  if (figure === FIGURE_XINGYIN && !characterCatalog.valid) {
-    console.warn('[codex-pet] xingyin requested but unavailable; starting terminal bot');
-    figure = FIGURE_TERMINAL;
-  }
-  if (figure === FIGURE_ZENBOT && !zenbotCatalog.valid) {
+  if (figure === FIGURE_ZENBOT && !zenbotRigCatalog.valid) {
     console.warn('[codex-pet] zenbot requested but unavailable; starting terminal bot');
     figure = FIGURE_TERMINAL;
   }
   const requestedSkin = PREVIEW_SKIN ?? stored.skins?.[figure] ?? stored.skin;
-  const requestedRenderer = ZENBOT_RENDERER_OVERRIDE ?? stored.zenbotRenderer;
-  if (ZENBOT_RENDERER_OVERRIDE && !zenbotRigCatalog.valid) {
-    console.warn(`[codex-pet] zenbot renderer "${ZENBOT_RENDERER_OVERRIDE}" requested without a valid rig`);
-  }
-  if (ZENBOT_RENDERER_OVERRIDE) {
-    console.log(`[codex-pet] preview zenbot renderer: ${ZENBOT_RENDERER_OVERRIDE} (not persisted)`);
-  }
-  const character = characterFrom(figure, requestedSkin, stored.calibration, requestedRenderer);
-  if (PREVIEW_SKIN && character.figure === FIGURE_XINGYIN && character.skin !== PREVIEW_SKIN) {
-    console.warn(`[codex-pet] preview skin "${PREVIEW_SKIN}" is unavailable`);
-  }
+  const character = characterFrom(figure, requestedSkin, stored.calibration);
   if (PREVIEW_SKIN) {
     console.log(`[codex-pet] preview skin: ${character.skin} (not persisted)`);
   }
@@ -564,16 +454,9 @@ function menuState(surface) {
     visible: mainWindow?.isVisible() ?? false,
     figure: characterState.figure,
     skin: characterState.skin,
-    zenbotRenderer: characterState.zenbotRenderer,
-    skins: characterState.figure === FIGURE_ZENBOT && characterState.zenbotRenderer !== 'sprite'
-      ? zenbotRigCatalog.skins
-      : [],
-    manifestReady: characterState.figure === FIGURE_ZENBOT && characterState.zenbotRenderer !== 'sprite'
-      ? zenbotRigCatalog.valid
-      : false,
-    starAvailable: characterCatalog.valid,
-    zenbotAvailable: zenbotCatalog.valid,
-    rigAvailable: zenbotRigCatalog.valid,
+    skins: characterState.figure === FIGURE_ZENBOT && zenbotRigCatalog.valid ? zenbotRigCatalog.skins : [],
+    manifestReady: characterState.figure === FIGURE_ZENBOT && zenbotRigCatalog.valid,
+    zenbotAvailable: zenbotRigCatalog.valid,
     displays: displays.map((display, index) => ({
       id: display.id,
       label: `显示器 ${index + 1}${display.id === primaryId ? '（主）' : ''}`,
@@ -592,9 +475,6 @@ function menuState(surface) {
     onSelectFigure: (figure) => {
       const rememberedSkin = config.character?.skins?.[figure] ?? characterState.skin;
       void applyCharacterSelection({ figure, skin: rememberedSkin });
-    },
-    onSelectZenbotRenderer: (zenbotRenderer) => {
-      void applyCharacterSelection({ zenbotRenderer });
     },
     onSelectDisplay: (id) => {
       const next = screen.getAllDisplays().find((display) => String(display.id) === String(id));
@@ -713,6 +593,36 @@ function positionChat(win) {
   else if (next.x !== current.x || next.y !== current.y) win.setPosition(next.x, next.y);
 }
 
+function setPetGravity(value) {
+  return queueConfigTask(async () => {
+    const petGravity = normalizePetGravity(value);
+    const next = { ...config.window, petGravity };
+    await persistConfig({ ...config, window: next });
+    config.window = next;
+    for (const win of [mainWindow, chatWindow]) {
+      if (win && !win.isDestroyed()) win.webContents.send('pet:gravity', petGravity);
+    }
+    return petGravity;
+  });
+}
+
+async function applyPetControl(input) {
+  const control = normalizePetControlInput(input);
+  if (!control) throw new Error('桌宠设置无效');
+  const { skin, gravity, scale, peek, toss } = control;
+  if (skin) {
+    const result = await applyCharacterSelection({ figure: FIGURE_ZENBOT, skin });
+    if (!result.ok) throw new Error('桌宠换肤失败');
+  }
+  if (gravity !== undefined) await setPetGravity(gravity);
+  if (scale !== undefined) await setPetScale({ scale });
+  if (peek || toss) {
+    if (!mainWindow || mainWindow.isDestroyed()) throw new Error('桌宠窗口未就绪');
+    mainWindow.webContents.send('pet:control', { peek, toss });
+  }
+  runtime?.input({ type: 'pet.control' });
+}
+
 function setPetScale({ scale, delta } = {}) {
   return queueCharacterTask(async () => {
     const requested = typeof delta === 'number' && Number.isFinite(delta)
@@ -765,6 +675,10 @@ async function openChat() {
   await win.loadURL(url.toString());
 }
 
+function fromPetWindow(event) {
+  return event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
+}
+
 function registerChat() {
   const loginOptions = { path: process.execPath, args: [app.getAppPath(), '--chat'] };
   chat = new CompanionService({
@@ -772,6 +686,7 @@ function registerChat() {
     defaultCwd: app.getAppPath(),
     searchRoots: [path.join(app.getPath('documents'), 'ChatGPT'), app.getPath('desktop')],
     apiConfig: config.api,
+    onPetControl: applyPetControl,
     onPetEvent: (event) => runtime?.input(event),
   });
   chat.on('event', (event) => {
@@ -786,10 +701,10 @@ function registerChat() {
     && details.mediaType !== 'video'
     && contents === chatWindow?.webContents);
   ipcMain.on('pet:open-chat', (event) => {
-    if (event.sender === mainWindow?.webContents) void openChat();
+    if (fromPetWindow(event)) void openChat();
   });
   ipcMain.on('pet:anchor', (event, value) => {
-    if (event.sender !== mainWindow?.webContents || !value || ![value.x, value.y, value.width, value.height].every(Number.isFinite)) return;
+    if (!fromPetWindow(event) || !value || ![value.x, value.y, value.width, value.height].every(Number.isFinite)) return;
     if (value.width <= 0 || value.height <= 0) return;
     petAnchor = value;
     if (chatWindow?.isVisible()) positionChat(chatWindow);
@@ -800,6 +715,8 @@ function registerChat() {
   });
   const handlers = {
     bootstrap: async () => ({ ...await chat.bootstrap(), defaultCwd: app.getAppPath(),
+      petGravity: config.window.petGravity,
+      parachuteScreenGlance: config.privacy.parachuteScreenGlance,
       petScale: config.window.petScale, startup: app.getLoginItemSettings(loginOptions).openAtLogin,
       chatScene: config.window.chatScene,
       pinned: chatWindow?.isAlwaysOnTop() ?? true, muted: config.window.chatMuted, api: apiPayload() }),
@@ -812,9 +729,14 @@ function registerChat() {
         merged.apiKey = inheritedApiKey(config.api, patch);
       }
       const next = normalizeProviderApiConfig(merged);
+      if (config.api.keyEncrypted && !next.apiKey && config.api.preset === next.preset && config.api.baseUrl === next.baseUrl) {
+        throw new Error('无法读取已保存的密钥，请重新填写后保存');
+      }
       await persistConfig({ ...config, api: next });
+      glanceRequest?.abort();
       config.api = next;
       const result = await chat.setApiConfig(next);
+      notifyParachute();
       return { ...result, api: apiPayload() };
     }),
     'api-test': (patch) => chat.testApi(patch),
@@ -826,9 +748,20 @@ function registerChat() {
     },
     'memory-clear': () => chat.clearMemory(),
     'search-workspaces': ({ query }) => chat.workspaces.search(query),
-    'use-workspace': ({ path: directory }) => chat.workspaces.use(directory),
+    'use-workspace': async ({ path: directory }) => {
+      const item = await chat.workspaces.use(directory);
+      activeProjectId = item.id;
+      notifyParachute();
+      return item;
+    },
     hide: () => chatWindow?.hide(),
-    threads: (payload) => chat.threads(payload),
+    threads: (payload) => {
+      if (payload.projectId && payload.projectId !== activeProjectId) {
+        activeProjectId = payload.projectId;
+        notifyParachute();
+      }
+      return chat.threads(payload);
+    },
     read: (payload) => chat.read(payload),
     select: async ({ threadId }) => {
       await chat.select(threadId);
@@ -867,7 +800,24 @@ function registerChat() {
     'remove-attachment': ({ id }) => chat.removeAttachment(id),
     transcribe: ({ id }) => chat.transcribe(id),
     settings: async (payload) => {
-      const { pinned, startup, muted, chatScene } = payload && typeof payload === 'object' ? payload : {};
+      const { petGravity, pinned, startup, muted, chatScene, parachuteScreenGlance } = payload && typeof payload === 'object' ? payload : {};
+      if (typeof parachuteScreenGlance === 'boolean') {
+        if (!parachuteScreenGlance) {
+          disablingGlance = true;
+          glanceRequest?.abort();
+        }
+        try {
+          await queueConfigTask(async () => {
+            const privacy = { ...config.privacy, parachuteScreenGlance };
+            await persistConfig({ ...config, privacy });
+            config.privacy = privacy;
+            notifyParachute();
+          });
+        } finally {
+          if (!parachuteScreenGlance) disablingGlance = false;
+        }
+      }
+      if (typeof petGravity === 'number') await setPetGravity(petGravity);
       if (typeof muted === 'boolean' || typeof chatScene === 'string') await queueConfigTask(async () => {
         const next = { ...config.window };
         if (typeof muted === 'boolean') next.chatMuted = muted;
@@ -879,7 +829,8 @@ function registerChat() {
       if (typeof startup === 'boolean') app.setLoginItemSettings({
         ...loginOptions, openAtLogin: startup, name: 'ZenbotCodexPet',
       });
-      return { chatScene: config.window.chatScene, pinned: chatWindow?.isAlwaysOnTop() ?? false, startup: app.getLoginItemSettings(loginOptions).openAtLogin };
+      return { petGravity: config.window.petGravity, chatScene: config.window.chatScene, parachuteScreenGlance: config.privacy.parachuteScreenGlance,
+        pinned: chatWindow?.isAlwaysOnTop() ?? false, startup: app.getLoginItemSettings(loginOptions).openAtLogin };
     },
   };
   for (const [name, handler] of Object.entries(handlers)) ipcMain.handle(`companion:${name}`, async (event, payload = {}) => {
@@ -919,14 +870,11 @@ function applyCharacterSelection(patch = {}, { persist = true } = {}) {
       if (figure !== FIGURE_ZENBOT) {
         throw new Error(`unknown figure "${figure}"`);
       }
-      if (!zenbotCatalog.valid) {
-        throw new Error('zenbot manifest is not available');
+      if (!zenbotRigCatalog.valid) {
+        throw new Error('zenbot rig manifest is not available');
       }
       const skin = typeof patch.skin === 'string' ? patch.skin : previous.skin;
-      const requestedRenderer = typeof patch.zenbotRenderer === 'string'
-        ? patch.zenbotRenderer
-        : previous.zenbotRenderer;
-      const next = characterFrom(figure, skin, previous.calibration, requestedRenderer);
+      const next = characterFrom(figure, skin, previous.calibration);
 
       if (persist) {
         const nextSkins = {
@@ -961,9 +909,7 @@ function applyCharacterSelection(patch = {}, { persist = true } = {}) {
 }
 
 function cycleSkin() {
-  const skins = zenbotRigCatalog.valid && characterState.zenbotRenderer !== 'sprite'
-    ? zenbotRigCatalog.skins
-    : [];
+  const skins = zenbotRigCatalog.valid ? zenbotRigCatalog.skins : [];
   if (!skins.length) return;
   const index = skins.findIndex((skin) => skin.id === characterState.skin);
   const next = skins[(index + 1) % skins.length];
@@ -998,18 +944,18 @@ function persistCalibration(value) {
 }
 
 async function boot() {
-  config = decryptStoredApiKey(await loadConfig(app.getPath('userData')));
+  config = await decryptStoredApiKey(await loadConfig(app.getPath('userData'), { storage: safeStorage }));
+  if (!config.companion.firstMetAt) {
+    config.companion.firstMetAt = new Date().toISOString();
+    await persistConfig(config).catch(() => console.warn('[codex-pet] 无法保存首次相识日期'));
+  }
   if (VOICE) config.voice.enabled = true;
-  await loadZenbotCatalog();
   await loadZenbotRigCatalog();
   characterState = initialCharacter();
 
   server = await startStaticServer(RENDERER_ROOT, {
-    // Keep the figure's source module at /characters/manifest.js visible.
-    // A broader asset mount would shadow src/renderer/characters/.
     mounts: {
-      '/characters/xingyin/': XINGYIN_ROOT,
-      '/characters/zenbot/': ZENBOT_ROOT,
+      '/characters/zenbot/rig/': path.join(ZENBOT_ROOT, 'rig'),
     },
   });
   mainWindow = createWindow();
@@ -1052,8 +998,13 @@ async function boot() {
   });
   if (config.voice?.enabled) voice.start();
 
-  const fromPetWindow = (event) => event.sender === mainWindow?.webContents
-    && event.senderFrame === event.sender.mainFrame;
+  ipcMain.handle('pet:parachute-meta', async event => {
+    if (!fromPetWindow(event)) return null;
+    await chat.workspaces.ready;
+    return parachuteMeta();
+  });
+  ipcMain.handle('pet:screen-glance', event => fromPetWindow(event)
+    ? screenGlance() : { ok: false, reason: 'disabled' });
 
   ipcMain.on('pet:hit', (event, hit) => {
     if (!fromPetWindow(event)) return;
@@ -1076,7 +1027,7 @@ async function boot() {
   ipcMain.handle('pet:select-character', (event, patch) => {
     if (!fromPetWindow(event)) throw new Error('无权切换人物');
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false };
-    return applyCharacterSelection({ figure: patch.figure, skin: patch.skin, zenbotRenderer: patch.zenbotRenderer });
+    return applyCharacterSelection({ figure: patch.figure, skin: patch.skin });
   });
   ipcMain.handle('pet:save-calibration', async (event, calibration) => {
     if (!fromPetWindow(event)) throw new Error('无权修改人物校准');
@@ -1092,11 +1043,8 @@ async function boot() {
   url.pathname = '/index.html';
   url.searchParams.set('figure', characterState.figure);
   url.searchParams.set('skin', characterState.skin);
-  url.searchParams.set('zenbotRenderer', characterState.zenbotRenderer);
-  url.searchParams.set(
-    'characterBase',
-    characterState.figure === FIGURE_ZENBOT ? ZENBOT_BASE_URL : XINGYIN_BASE_URL,
-  );
+  url.searchParams.set('petGravity', String(config.window.petGravity));
+  url.searchParams.set('characterBase', ZENBOT_BASE_URL);
   url.searchParams.set('calibrate', CALIBRATE ? '1' : '0');
   url.searchParams.set('calibration', JSON.stringify(characterState.calibration));
   url.searchParams.set('petScale', String(config.window.petScale));

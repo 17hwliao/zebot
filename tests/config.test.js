@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   DEFAULT_CONFIG,
+  normalizePetGravity,
   loadConfig,
   normalizeApiConfig,
   normalizeChatScene,
@@ -25,6 +26,27 @@ async function temporaryConfig(t, contents) {
   return root;
 }
 
+test('first meeting survives preference writes and screen observation requires an explicit boolean', async t => {
+  const root = await temporaryConfig(t);
+  const config = await loadConfig(root);
+  assert.equal(config.companion.firstMetAt, '');
+  assert.equal(config.privacy.parachuteScreenGlance, false);
+  const first = '2020-07-01T12:00:00.000Z';
+  config.companion.firstMetAt = first;
+  config.privacy.parachuteScreenGlance = true;
+  await saveConfig(root, config);
+  const restored = await loadConfig(root);
+  assert.equal(restored.companion.firstMetAt, first);
+  assert.equal(restored.privacy.parachuteScreenGlance, true);
+  assert.equal(DEFAULT_CONFIG.privacy.parachuteScreenGlance, false);
+  for (const invalid of ['true', 1, null, {}]) {
+    const bad = await temporaryConfig(t, { privacy: { parachuteScreenGlance: invalid }, companion: { firstMetAt: 'bad' } });
+    const normalized = await loadConfig(bad);
+    assert.equal(normalized.privacy.parachuteScreenGlance, false);
+    assert.equal(normalized.companion.firstMetAt, '');
+  }
+});
+
 test('broken JSON falls back to the default character', async (t) => {
   const raw = '{ definitely not json';
   const root = await temporaryConfig(t, raw);
@@ -35,7 +57,7 @@ test('broken JSON falls back to the default character', async (t) => {
   assert.deepEqual(config.character, {
     figure: 'zenbot',
     skin: 'muse',
-    zenbotRenderer: 'auto',
+    zenbotRenderer: 'rig',
     calibration: { x: 0, y: 0, scale: 1 },
   });
   const backups = (await fs.readdir(root)).filter((name) => name.startsWith('config.corrupt-'));
@@ -57,7 +79,7 @@ test('invalid figure, skin and calibration are normalized safely', async (t) => 
   assert.deepEqual(config.character, {
     figure: 'zenbot',
     skin: 'muse',
-    zenbotRenderer: 'auto',
+    zenbotRenderer: 'rig',
     calibration: { x: 0, y: 0, scale: 1 },
   });
 
@@ -72,7 +94,7 @@ test('a selected skin survives save and load', async (t) => {
   config.character = {
     figure: 'zenbot',
     skin: 'crimson-default',
-    zenbotRenderer: 'auto',
+    zenbotRenderer: 'rig',
     calibration: { x: -12, y: 5, scale: 1.1 },
   };
   await saveConfig(root, config);
@@ -198,4 +220,36 @@ test('window.chatMuted defaults to false and normalizes non-boolean values stric
     assert.strictEqual(typeof disk.window.chatMuted, 'boolean');
     assert.strictEqual(disk.window.chatMuted, expected);
   }
+});
+
+test('protected writes reject unavailable storage and never persist a plaintext key', async t => {
+  const dir = await temporaryConfig(t);
+  const config = await loadConfig(dir);
+  await saveConfig(dir, config);
+  const file = path.join(dir, 'config.json');
+  const before = await fs.readFile(file, 'utf8');
+  config.api.apiKey = 'test-secret';
+  const storage = { isAsyncEncryptionAvailable: () => false };
+  await assert.rejects(saveConfig(dir, config, { storage }), /加密/);
+  assert.equal(await fs.readFile(file, 'utf8'), before);
+  storage.isAsyncEncryptionAvailable = () => true;
+  storage.encryptStringAsync = () => Buffer.from('protected');
+  await saveConfig(dir, config, { storage });
+  const contents = await fs.readFile(file, 'utf8');
+  assert.doesNotMatch(contents, /test-secret/);
+  assert.equal(JSON.parse(contents).api.keyEncrypted, Buffer.from('protected').toString('base64'));
+  assert.equal(config.api.apiKey, 'test-secret');
+});
+
+test('pet gravity clamps, rounds and persists independently of scale', async t => {
+  for (const value of [undefined, NaN, null, '1.4', Infinity]) assert.equal(normalizePetGravity(value), 1);
+  assert.equal(normalizePetGravity(-1), .4);
+  assert.equal(normalizePetGravity(5), 2.5);
+  assert.equal(normalizePetGravity(.678), .68);
+  const dir = await temporaryConfig(t, {});
+  const config = await loadConfig(dir);
+  assert.equal(config.window.petGravity, 1);
+  config.window.petGravity = 1.7;
+  await saveConfig(dir, config);
+  assert.equal((await loadConfig(dir)).window.petGravity, 1.7);
 });

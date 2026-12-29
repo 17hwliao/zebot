@@ -1,6 +1,30 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveComposerState } from '../src/renderer/chat-composer-state.js';
+import {
+  resolveChromeToggleState, resolveComposerLayoutState, resolveComposerState,
+} from '../src/renderer/chat-composer-state.js';
+
+test('chrome toggle describes the next action and reports the current expansion', () => {
+  assert.deepEqual(resolveChromeToggleState(false), {
+    collapsed: false, expanded: true, label: '收起顶栏', title: '收起顶部栏以扩大聊天区域',
+  });
+  assert.deepEqual(resolveChromeToggleState(true), {
+    collapsed: true, expanded: false, label: '展开顶栏', title: '展开顶部标题与切换栏',
+  });
+  assert.deepEqual(resolveChromeToggleState(), resolveChromeToggleState(false));
+  assert.deepEqual(resolveChromeToggleState(1), resolveChromeToggleState(true));
+});
+
+test('composer rows and accessible actions follow compact and expanded layouts', () => {
+  assert.deepEqual(resolveComposerLayoutState(true), {
+    compact: true, expanded: false, rows: 1, label: '展开输入工具', title: '展开多行输入、图片与录音',
+  });
+  assert.deepEqual(resolveComposerLayoutState(false), {
+    compact: false, expanded: true, rows: 3, label: '收起为单行输入框', title: '收起为单行输入框',
+  });
+  assert.deepEqual(resolveComposerLayoutState(0), resolveComposerLayoutState(false));
+  assert.deepEqual(resolveComposerLayoutState(1), resolveComposerLayoutState(true));
+});
 
 const online = { connected: true, backendConnected: true };
 const unconfigured = { ...online, backendReady: false };

@@ -23,7 +23,7 @@ import {
   zenbotRigIdlePose,
 } from '../src/renderer/figures/zenbot-rig.js';
 import { ZENBOT_EXPRESSION_IDS, ZENBOT_MOTION_IDS } from '../src/renderer/characters/zenbot-manifest.js';
-import { chooseZenbotMotion } from '../src/renderer/figures/zenbot.js';
+import { chooseZenbotMotion } from '../src/renderer/characters/zenbot-rig-motions.js';
 import {
   adaptZenbotRigState,
   evaluateZenbotRig,
@@ -301,7 +301,7 @@ test('expression selection follows aliases and falls back to neutral', () => {
   });
 });
 
-test('all 18 actions have the same selection rules as the sprite figure', () => {
+test('all 18 actions use the shared rig selection rules', () => {
   const cases = {
     stand: [{ mode: 'wake' }, {}],
     jump: [{ mode: 'crouch', jumpV: 720 }, {}],

@@ -3,6 +3,10 @@ import { createTerminalBot } from './figures/terminal-bot.js';
 import { mountMotionControls, performMotion } from './motion-demo.js';
 import { FramePacer, nextHitState, shouldSendAnchor } from './frame-timing.js';
 import { floorForStagePoint } from './display-ground.js';
+import { createPetPhysics } from './pet-physics.js';
+import { createDefaultParachuteRegistry, sanitizeGlanceText } from './parachute-tags.js';
+import { createParachuteView } from './parachute-view.js';
+import { createParachuteCanopyRegistry } from './parachute-canopies.js';
 
 const petG = document.getElementById('petG');
 const shadowEl = document.getElementById('shadow');
@@ -27,10 +31,6 @@ const XINGYIN_BASE = withTrailingSlash(
 );
 const ZENBOT_BASE = '/characters/zenbot/';
 const CALIBRATE = params.get('calibrate') === '1' || params.get('calibrate') === 'true';
-const requestedZenbotRenderer = params.get('zenbotRenderer');
-const INITIAL_ZENBOT_RENDERER = requestedZenbotRenderer === 'rig' || requestedZenbotRenderer === 'auto'
-  ? requestedZenbotRenderer
-  : 'sprite';
 const previewWordParam = params.get('previewWord') ?? '';
 const PREVIEW_WORD = /^[a-z][a-z0-9-]*$/i.test(previewWordParam) ? previewWordParam : null;
 const PREVIEW_WORD_AT = Math.max(250, Number(params.get('previewWordAt')) || 1200);
@@ -46,6 +46,64 @@ const stage = {
   S: 1.18 * (Number(params.get('petScale')) || 0.7),
 };
 let displayAreas = [];
+const physics = createPetPhysics({ gravityScale: Number(params.get('petGravity') ?? 1) });
+window.pet?.onGravity?.(value => physics.setGravity(value));
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let physicalFrame = null;
+const parachuteTags = createDefaultParachuteRegistry();
+const canopyRegistry = createParachuteCanopyRegistry();
+let chuteCanopy = null, requestedCanopy = null;
+const parachuteView = createParachuteView(document.getElementById('parachuteG'));
+let parachuteMeta = {};
+let chuteTag = null;
+let flight = 0;
+let metaVersion = 0;
+
+function updateParachuteMeta(meta) {
+  if (!meta) return;
+  metaVersion++;
+  parachuteMeta = meta;
+  if (chuteTag?.providerId === 'screen-glance') chuteTag = parachuteTags.pick(meta);
+}
+
+const unsubscribeMeta = window.pet?.onParachuteMeta?.(updateParachuteMeta);
+window.pet?.parachuteMeta?.().then(meta => {
+  if (!metaVersion) updateParachuteMeta(meta);
+}).catch(() => {});
+window.addEventListener('pagehide', () => {
+  flight++;
+  unsubscribeMeta?.();
+}, { once: true });
+
+async function refreshGlance(ticket, version) {
+  try {
+    const result = await window.pet.glanceScreen();
+    if (ticket !== flight || version !== metaVersion || physics.phase !== 'air' || !result?.ok) return;
+    const text = sanitizeGlanceText(result.text);
+    if (text) chuteTag = parachuteTags.pick({
+      ...parachuteMeta, screenGlanceText: text, screenGlanceAt: Date.now(), preferredId: 'screen-glance',
+    });
+  } catch { /* Keep the local field on model or IPC failure. */ }
+}
+
+function renderParachute() {
+  if (physicalFrame?.phase === 'air' && physicalFrame.interaction.fallBlend > .12) {
+    if (!chuteTag) {
+      flight++;
+      chuteTag = parachuteTags.pick(parachuteMeta);
+      chuteCanopy = canopyRegistry.pick(requestedCanopy);
+      requestedCanopy = null;
+      if (parachuteMeta.screenGlanceEnabled && parachuteMeta.apiReady) void refreshGlance(flight, metaVersion);
+    }
+  } else if (physicalFrame?.phase !== 'landing' && chuteTag) {
+    flight++;
+    chuteTag = null;
+    chuteCanopy = null;
+  }
+  if (physics.phase !== 'air') requestedCanopy = null;
+  const top = parachuteView.render(physicalFrame, chuteTag, chuteCanopy, stage.S, reducedMotion.matches);
+  if (top) physicalFrame.bubble = top;
+}
 
 function floorAt(stageX, stageY) {
   return floorForStagePoint(displayAreas, stageX, stageY, stage.H - 16);
@@ -70,7 +128,6 @@ let previewWordAttempts = 0;
 let character = {
   figure: initialFigure,
   skin: params.get('skin') || 'muse',
-  zenbotRenderer: INITIAL_ZENBOT_RENDERER,
   label: initialFigure === 'terminal-bot'
     ? TERMINAL_LABEL
     : initialFigure === 'zenbot'
@@ -85,9 +142,19 @@ let xingyinModule = null;
 let zenbotFigure = null;
 let motionControls = null;
 let requestedMotion = null;
-let zenbotModule = null;
+let desiredExpression = null;
+const explicitMotions = [];
+const controls = [];
+
+function heldExpression() {
+  return desiredExpression?.until > performance.now() ? desiredExpression.name : null;
+}
+
+function holdExpression(name, holdMs = 2600) {
+  desiredExpression = { name, until: performance.now() + holdMs };
+  body.setExpr(name, holdMs / 1000);
+}
 let zenbotRigModule = null;
-let mountedZenbotRenderer = 'sprite';
 let body = null;
 let frameStarted = false;
 let pendingCharacter = null;
@@ -131,6 +198,10 @@ function parseCalibration(raw) {
 }
 
 function hitTest(layout, point) {
+  if (physicalFrame?.phase === 'peek') {
+    const { x, y, width, height } = physicalFrame.area;
+    if (point.x < x || point.x >= x + width || point.y < y || point.y >= y + height) return false;
+  }
   const hits = layout?.hit ?? [];
   for (const hit of hits) {
     const x = Array.isArray(hit) ? hit[0] : hit?.x;
@@ -143,7 +214,8 @@ function hitTest(layout, point) {
 }
 
 function toStage(event) {
-  return { x: event.clientX, y: event.clientY };
+  // Use the input timestamp so a slow render frame cannot amplify a flick.
+  return { x: event.clientX, y: event.clientY, t: event.timeStamp };
 }
 
 function showBubble(bubble) {
@@ -203,12 +275,24 @@ function schedulePreviewWord(delay = null) {
 function applyUpdate(next) {
   if (!body || !figureReady) return;
   update = { ...update, ...next };
-  if (next.expression) body.setExpr(next.expression);
+  if (next.explicitExpression) {
+    holdExpression(next.explicitExpression, next.expressionHoldMs);
+    if (!next.motion && physics.phase === 'peek') physics.exitPeek(physicsContext());
+  } else if (next.expression && !heldExpression()) {
+    body.setExpr(next.expression);
+  }
   body.setListening(update.state === 'listening');
   body.setThinking(update.state === 'thinking');
   body.setStatus(update.status ?? null);
   body.setRoam(update.roam && !panelOpen ? 'free' : 'off');
-  if (next.motion) requestedMotion = next.motion;
+  // Ambient idle actions and touch echoes (drop → stand, poke → hop) must not
+  // interrupt a carried or hidden pet. Explicit menu actions use onMotion.
+  if (next.explicitMotion && next.motion) {
+    requestedMotion = null;
+    explicitMotions.push({ word: next.motion, expression: next.explicitExpression, holdMs: next.expressionHoldMs });
+  } else if (next.motion && !physics.active && !physics.pressing && !explicitMotions.length) {
+    requestedMotion = next.motion;
+  }
   voiceEl.classList.toggle('show', update.state === 'listening');
 
   if (next.bubble && next.bubble.id !== bubbleId) {
@@ -235,8 +319,17 @@ function positionBubble(layout = null) {
   const currentLayout = layout ?? body.layout();
   const anchor = currentLayout?.bubble ?? { x: stage.W / 2, y: stage.H - 220 };
   const half = bubbleEl.offsetWidth / 2;
-  const x = Math.max(half + 8, Math.min(stage.W - half - 8, anchor.x));
-  const y = Math.max(bubbleEl.offsetHeight + 10, anchor.y - 8);
+  const area = physicalFrame?.area ?? { x: 0, y: 0, width: stage.W, height: stage.H };
+  const minY = area.y + bubbleEl.offsetHeight + 36;
+  let x = Math.max(area.x + half + 8, Math.min(area.x + area.width - half - 8, anchor.x));
+  let y = Math.max(minY, anchor.y - 8);
+  if (physicalFrame && anchor.y < minY) {
+    // At the ceiling there is no space above the head. Use the inward side.
+    const { box } = currentLayout;
+    x = anchor.x < area.x + area.width / 2 ? box.x + box.w + half + 8 : box.x - half - 8;
+    x = Math.max(area.x + half + 8, Math.min(area.x + area.width - half - 8, x));
+    y = Math.max(minY, box.y + box.h / 2);
+  }
   bubbleEl.style.left = `${x}px`;
   bubbleEl.style.top = `${y}px`;
 }
@@ -293,16 +386,6 @@ async function createXingyinFor(next) {
   return figure;
 }
 
-async function loadZenbotFactory() {
-  if (zenbotModule) return zenbotModule;
-  const module = await import('./figures/zenbot.js');
-  if (typeof module.createZenbotFigure !== 'function') {
-    throw new Error('zenbot figure module has no createZenbotFigure export');
-  }
-  zenbotModule = module.createZenbotFigure;
-  return zenbotModule;
-}
-
 async function loadZenbotRigFactory() {
   if (zenbotRigModule) return zenbotRigModule;
   const module = await import('./figures/zenbot-rig.js');
@@ -313,73 +396,7 @@ async function loadZenbotRigFactory() {
   return zenbotRigModule;
 }
 
-async function createZenbotSpriteFor() {
-  const createZenbotFigure = await loadZenbotFactory();
-  const figure = await createZenbotFigure({
-    baseUrl: baseForFigure('zenbot'),
-    calibration: { ...calibration },
-    calibrate: CALIBRATE,
-    onError(error) {
-      console.error('[codex-pet] zenbot asset error', error);
-    },
-  });
-  if (!figure || typeof figure.draw !== 'function') {
-    throw new Error('createZenbotFigure returned an invalid figure');
-  }
-  return figure;
-}
-
-async function fallbackZenbotRigToSprite(failedFigure, expectedVersion, error) {
-  if (
-    expectedVersion !== characterVersion
-    || mountedFigure !== 'zenbot'
-    || zenbotFigure !== failedFigure
-    || mountedZenbotRenderer !== 'rig'
-  ) {
-    disposeStaleFigure(failedFigure);
-    return;
-  }
-  const fallbackVersion = ++characterVersion;
-  console.error('[codex-pet] zenbot rig failed at runtime; falling back to sprite', error);
-  try {
-    const sprite = await createZenbotSpriteFor();
-    if (fallbackVersion !== characterVersion || !body) {
-      disposeStaleFigure(sprite);
-      return;
-    }
-    zenbotFigure = sprite;
-    xingyinFigure = null;
-    mountedFigure = 'zenbot';
-    mountedZenbotRenderer = 'sprite';
-    body.setFigure(sprite);
-    sprite.setCalibration?.({ ...calibration });
-    applyFigureTheme(sprite);
-    figureReady = true;
-    applyUpdate(latestUpdate);
-    showTransientBubble('zenbot rig 运行异常，已回退精灵', 'error', 2600);
-  } catch (spriteError) {
-    console.error('[codex-pet] zenbot sprite fallback failed; using terminal bot', spriteError);
-    if (fallbackVersion !== characterVersion || !body) return;
-    zenbotFigure = null;
-    mountedZenbotRenderer = 'sprite';
-    if (mountedFigure !== 'terminal-bot') {
-      body.setFigure(createTerminalBot());
-      mountedFigure = 'terminal-bot';
-    }
-    character = {
-      ...character,
-      figure: 'terminal-bot',
-      label: TERMINAL_LABEL,
-      accent: TERMINAL_ACCENT,
-    };
-    applyTheme(TERMINAL_ACCENT, TERMINAL_ACCENT);
-    figureReady = true;
-    applyUpdate(latestUpdate);
-    showTransientBubble('zenbot 加载失败，已回退终端机器人', 'error', 3000);
-  }
-}
-
-async function createZenbotRigFor(expectedVersion, skin = character.skin) {
+async function createZenbotRigFor(skin = character.skin) {
   const createZenbotRigFigure = await loadZenbotRigFactory();
   const holder = { figure: null };
   const figure = await createZenbotRigFigure({
@@ -392,37 +409,36 @@ async function createZenbotRigFor(expectedVersion, skin = character.skin) {
       console.error('[codex-pet] zenbot rig error', error);
     },
     onFailure(error) {
-      void fallbackZenbotRigToSprite(holder.figure, expectedVersion, error);
+      // Skin changes increment characterVersion but keep the same WebGL instance.
+      if (holder.figure && holder.figure === zenbotFigure && body) {
+        console.error('[codex-pet] rig failure; using terminal bot', error);
+        useTerminal();
+        showTransientBubble('zenbot 加载失败，已回退终端机器人', 'error', 3000);
+      }
     },
   });
   if (!figure || typeof figure.draw !== 'function') {
     throw new Error('createZenbotRigFigure returned an invalid figure');
   }
   holder.figure = figure;
-  const draw = figure.draw.bind(figure);
-  figure.draw = (group, face, frame) => draw(group, face, {
-    ...frame,
-    gaitPhase: body ? body.pet.phase / (Math.PI * 2) : undefined,
-    velX: body?.pet.velX,
-  });
-  return figure;
+  return bindPhysics(figure);
 }
 
-async function createZenbotFor(next = character, expectedVersion = characterVersion) {
-  const requested = next.zenbotRenderer === 'rig' || next.zenbotRenderer === 'auto'
-    ? next.zenbotRenderer
-    : 'sprite';
-  if (requested !== 'sprite') {
-    try {
-      return { figure: await createZenbotRigFor(expectedVersion, next.skin), renderer: 'rig' };
-    } catch (error) {
-      console.warn(`[codex-pet] zenbot ${requested} renderer unavailable; falling back to sprite`, error);
-      if (requested === 'rig') {
-        showTransientBubble('zenbot rig 加载失败，已回退精灵', 'error', 2600);
-      }
-    }
-  }
-  return { figure: await createZenbotSpriteFor(), renderer: 'sprite' };
+function bindPhysics(figure) {
+  const draw = figure.draw.bind(figure);
+  figure.draw = (group, face, frame) => {
+    const expression = heldExpression();
+    const interaction = physicalFrame?.interaction;
+    // The Rig gives the interaction face priority over frame.face during peek and flight.
+    return draw(group, face, {
+      ...frame,
+      face: expression ?? frame.face ?? face,
+      interaction: expression && interaction ? { ...interaction, face: expression } : interaction,
+      gaitPhase: body ? body.pet.phase / (Math.PI * 2) : undefined,
+      velX: body?.pet.velX,
+    });
+  };
+  return figure;
 }
 
 function useTerminal({ notify = false } = {}) {
@@ -499,8 +515,7 @@ async function mountZenbot(next, { notify = false } = {}) {
   const version = ++characterVersion;
   figureReady = false;
   try {
-    const created = await createZenbotFor(next, version);
-    const figure = created.figure;
+    const figure = await createZenbotRigFor(next.skin);
     if (version !== characterVersion) {
       disposeStaleFigure(figure);
       return false;
@@ -510,12 +525,10 @@ async function mountZenbot(next, { notify = false } = {}) {
     xingyinFigure = null;
     body.setFigure(figure);
     mountedFigure = 'zenbot';
-    mountedZenbotRenderer = created.renderer;
     figure.setCalibration?.({ ...calibration });
     character = {
       ...next,
       figure: 'zenbot',
-      zenbotRenderer: next.zenbotRenderer ?? 'sprite',
       label: next.label || figure.skinMeta?.label || ZENBOT_LABEL,
       accent: figure.accent ?? next.accent,
     };
@@ -565,17 +578,7 @@ async function switchCharacter(next) {
       : figure === 'zenbot'
         ? ZENBOT_ACCENT
         : character.accent;
-  const zenbotRenderer = next.zenbotRenderer === 'rig' || next.zenbotRenderer === 'auto'
-    ? next.zenbotRenderer
-    : next.zenbotRenderer === 'sprite'
-      ? 'sprite'
-      : character.zenbotRenderer ?? 'sprite';
-  const rendererChanged = figure === 'zenbot' && (
-    zenbotRenderer !== character.zenbotRenderer
-    || (zenbotRenderer === 'sprite' && mountedZenbotRenderer !== 'sprite')
-    || (zenbotRenderer !== 'sprite' && mountedZenbotRenderer !== 'rig')
-  );
-  const selected = { figure, skin, zenbotRenderer, label, accent };
+  const selected = { figure, skin, label, accent };
 
   if (figure === 'terminal-bot') {
     useTerminal({ notify: true });
@@ -585,7 +588,7 @@ async function switchCharacter(next) {
   character = selected;
   applyTheme(accent, accent);
   if (figure === 'zenbot') {
-    if (zenbotFigure && mountedFigure === 'zenbot' && !rendererChanged) {
+    if (zenbotFigure && mountedFigure === 'zenbot') {
       const version = ++characterVersion;
       let switched = true;
       if (skin && skin !== zenbotFigure.skin) {
@@ -597,7 +600,7 @@ async function switchCharacter(next) {
       figureReady = true;
       applyFigureTheme(zenbotFigure);
       showTransientBubble(
-        switched ? `已换上：${label}` : '当前精灵渲染器不支持换肤，请切到 Rig 模式',
+        switched ? `已换上：${label}` : '切换皮肤失败',
         switched ? 'info' : 'warn',
         1600,
       );
@@ -704,6 +707,158 @@ const framePacer = new FramePacer({ maxFps: 60 });
 let lastPointer = { x: -1e6, y: -1e6 };
 let hit = false;
 
+function physicsContext() {
+  const pet = body.pet;
+  return { stage, areas: displayAreas, floorAt, x: pet.x, y: pet.fy, facing: pet.facing,
+    now: performance.now(), airborne: pet.mode === 'air', reducedMotion: reducedMotion.matches };
+}
+
+function enterPeek(side, y) {
+  if (!body || physics.pressing || (side != null && side !== 'left' && side !== 'right')) return;
+  physics.enterPeek({ ...physicsContext(), side, y: Number.isFinite(y) ? y : body.pet.fy - 164 * stage.S });
+}
+
+function currentLayout() {
+  const layout = body.layout();
+  if (!physicalFrame) return layout;
+  const { hit, bubble, area, phase } = physicalFrame;
+  if (phase === 'peek') {
+    const head = hit[0];
+    layout.box = { x: head.x - head.r, y: Math.max(area.y, head.y - 130 * stage.S),
+      w: 2 * head.r, h: 200 * stage.S };
+  }
+  return { ...layout, hit, bubble, moving: true, mode: phase };
+}
+
+// Clip in stage space, so hiding behind a shared display edge never draws on
+// the neighbouring monitor. Leave the kit-owned local SVG coordinates intact.
+const clipGroup = document.createElementNS(petG.namespaceURI, 'g');
+petG.before(clipGroup);
+clipGroup.append(petG);
+const shadowKeys = ['cx','cy','rx','ry','opacity'];
+let kitTransform, kitShadow;
+
+function restoreKitDrawing() {
+  if (!physicalFrame) return;
+  // body.render caches the last attributes it wrote. Restore those values even
+  // if the next draw happens to reuse exactly the same transform.
+  petG.setAttribute('transform', kitTransform);
+  shadowKeys.forEach((key, i) => shadowEl.setAttribute(key, kitShadow[i]));
+  clipGroup.removeAttribute('clip-path');
+  physicalFrame = null;
+}
+
+function drawPhysics(snap) {
+  const { xf, area, shadow } = snap;
+  kitTransform = petG.getAttribute('transform');
+  kitShadow = shadowKeys.map(key => shadowEl.getAttribute(key));
+  body.pet.xf = xf;
+  petG.setAttribute('transform', `translate(${xf.AX} ${xf.AY}) rotate(${xf.rot}) scale(${xf.kx} ${xf.ky}) translate(${-xf.ax} ${-xf.ay})`);
+  if (snap.phase === 'peek') {
+    clipGroup.setAttribute('clip-path', `inset(${area.y}px ${stage.W - area.x - area.width}px ${stage.H - area.y - area.height}px ${area.x}px) view-box`);
+  }
+  shadowKeys.forEach(key => shadowEl.setAttribute(key, shadow[key]));
+}
+
+function handOff(x, facing, y) {
+  const floor = floorAt(x, y);
+  Object.assign(body.pet, { x, target: x, fy: floor, gy: floor, targetY: floor, vx: 0, vy: 0,
+    facing, faceVis: facing, mode: 'idle', modeT: 0, tilt: 0, tiltV: 0, speed: 0, pulse: null });
+  body.setRoam(update.roam && !panelOpen ? 'free' : 'off');
+  requestAnchor();
+}
+
+function renderPet(dt) {
+  restoreKitDrawing();
+  if (controls.length && !physics.pressing) {
+    const { toss, peek } = controls.shift();
+    requestedMotion = null;
+    if (peek === 'exit') physics.exitPeek(physicsContext());
+    else if (peek) enterPeek(peek);
+    if (toss && physics.launch(toss, physicsContext())) {
+      flight++;
+      chuteTag = chuteCanopy = null;
+      requestedCanopy = toss.canopy ?? null;
+    }
+  }
+  if (explicitMotions.length && !physics.pressing && physics.phase === 'peek') {
+    physics.exitPeek(physicsContext());
+  }
+  if (explicitMotions[0]?.word === 'peek' && !physics.active && !physics.pressing) {
+    const command = explicitMotions.shift();
+    if (command.expression) holdExpression(command.expression, command.holdMs);
+    enterPeek();
+  }
+  if (requestedMotion === 'peek' && !physics.pressing) {
+    if (physics.phase === 'peek') physics.exitPeek(physicsContext());
+    else enterPeek();
+    requestedMotion = null;
+  } else if (requestedMotion && physics.phase === 'peek' && !physics.pressing) {
+    physics.exitPeek(physicsContext());
+  }
+  if (physics.active || physics.pressing) {
+    const snap = physics.step(dt, physicsContext());
+    if (snap.active) {
+      physicalFrame = snap;
+      body.holdRoam(.1);
+      Object.assign(body.pet, { mode: 'idle', pulse: null, facing: snap.facing, faceVis: snap.facing,
+        sitK: 0, sq: 0, sqv: 0, stretch: 0, vx: 0, vy: 0 });
+    } else if (snap.releasedToBody) handOff(snap.x, snap.facing, snap.y);
+  }
+  if (!physicalFrame && !physics.pressing && !body.busy()) {
+    const command = explicitMotions[0];
+    const word = command?.word ?? requestedMotion;
+    if (command?.expression && heldExpression() !== command.expression) {
+      holdExpression(command.expression, command.holdMs);
+    }
+    const expression = heldExpression();
+    // act() clears expr, and setExpr() ignores calls in crouch/air. Preserve
+    // the kit's own expiry clock without interrupting a jump or a look.
+    const expiry = body.pet.exprUntil;
+    if (word && performMotion(body, word)) {
+      if (command) explicitMotions.shift();
+      requestedMotion = null;
+      if (expression) {
+        body.pet.expr = expression;
+        body.pet.exprUntil = expiry;
+      }
+    }
+  }
+  // Still advance the kit clock for expression fades, blinking, speech and particles.
+  body.step(dt);
+  if (physicalFrame) {
+    const { x, y, facing } = physicalFrame;
+    Object.assign(body.pet, { x, fy: y, facing, faceVis: facing });
+  }
+  body.render();
+  if (physicalFrame) drawPhysics(physicalFrame);
+  renderParachute();
+}
+
+window.__petPhysics = Object.freeze({
+  snapshot() {
+    if (!body) return null;
+    const layout = currentLayout();
+    return structuredClone({
+      phase: 'none', active: false, x: body.pet.x, y: body.pet.fy, xf: body.pet.xf, hit: layout.hit,
+      ...physicalFrame, pressing: physics.pressing, box: layout.box, mode: body.pet.mode,
+      expression: body.pet.expr, skin: zenbotFigure?.skin, scale: stage.S / 1.18,
+      parachute: { open: parachuteView.open, badge: chuteTag?.badge ?? '', text: chuteTag?.text ?? '',
+        canopyId: chuteCanopy?.id ?? null, canopyLabel: chuteCanopy?.label ?? '', canopies: canopyRegistry.list(),
+        providerId: chuteTag?.providerId ?? null, providers: parachuteTags.list() },
+      renderer: zenbotFigure ? 'rig' : mountedFigure, gravity: physics.gravity, stats: zenbotFigure?.stats, stage, areas: displayAreas,
+    });
+  },
+  enterPeek,
+  exitPeek() { if (body) physics.exitPeek(physicsContext()); },
+  setBeat(id) { return physics.setBeat(id); },
+  setCanopy(id) {
+    if (!chuteTag || !canopyRegistry.list().includes(id)) return false;
+    chuteCanopy = canopyRegistry.pick(id);
+    return true;
+  },
+});
+
 function publishHit(nextHit) {
   if (document.hidden) return;
   const state = nextHitState(hit, nextHit);
@@ -728,15 +883,13 @@ function frame(now) {
     : .001;
   last = now;
   motionControls?.tick(now);
-  if (requestedMotion && performMotion(body, requestedMotion)) requestedMotion = null;
-  body.step(dt);
-  body.render();
+  renderPet(dt);
   if (update.speaking) body.talk();
 
-  const layout = body.layout();
+  const layout = currentLayout();
   positionBubble(layout);
   const box = layout.box;
-  const airborne = layout.mode === 'drag' || layout.mode === 'air';
+  const airborne = !!physicalFrame || layout.mode === 'drag' || layout.mode === 'air';
   const groundY = Number.isFinite(layout.y) ? layout.y : body.bounds.floorY;
   const nextAnchor = {
     x: box.x,
@@ -754,7 +907,7 @@ function frame(now) {
     anchorDirty = false;
     window.pet?.anchor(nextAnchor);
   }
-  publishHit(hitTest(layout, lastPointer));
+  publishHit(physics.pressing || hitTest(layout, lastPointer));
   requestAnimationFrame(frame);
 }
 
@@ -768,30 +921,40 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('mousemove', (event) => {
   if (!body) return;
   lastPointer = toStage(event);
-  body.pointerMove(lastPointer);
-  publishHit(hitTest(body.layout(), lastPointer));
+  const move = physics.pointerMove(lastPointer, physicsContext());
+  if (!move.handled && !physics.active) body.pointerMove(lastPointer);
+  publishHit(physics.pressing || hitTest(currentLayout(), lastPointer));
 }, { passive: true });
 
 window.addEventListener('mousedown', (event) => {
   if (!body) return;
   if (event.button !== 0) return;
   const point = toStage(event);
-  if (!hitTest(body.layout(), point)) return;
-  body.pointerDown(point);
+  if (!hitTest(currentLayout(), point)) return;
+  lastPointer = point;
+  physics.pointerDown(point, physicsContext());
+  publishHit(true);
   event.preventDefault();
 });
 
 window.addEventListener('mouseup', (event) => {
   if (!body) return;
   if (event.button !== 0) return;
-  body.pointerUp(toStage(event));
+  lastPointer = toStage(event);
+  const { kind } = physics.pointerUp(lastPointer, physicsContext());
+  if (kind === 'click') {
+    if (body.pointerDown(lastPointer)) body.pointerUp(lastPointer);
+  } else if (kind === 'throw' || kind === 'drop' || kind === 'peek-poke') {
+    window.pet?.input({ type: 'pet.touch', kind: kind === 'peek-poke' ? 'poke' : kind });
+  }
 });
 
 window.addEventListener('mouseleave', () => {
   if (!body) return;
   body.pointerLeave();
+  physics.pointerLeave();
   lastPointer = { x: -1e6, y: -1e6 };
-  publishHit(false);
+  publishHit(physics.pressing);
 });
 
 window.addEventListener('contextmenu', (event) => {
@@ -813,17 +976,24 @@ window.addEventListener('resize', () => {
 
 window.pet?.onUpdate(receiveUpdate);
 window.pet?.onMotion((word) => { requestedMotion = word; });
+window.pet?.onControl(control => controls.push(control));
 window.pet?.onHitReset?.(() => { hit = false; });
 window.pet?.onCharacter((next) => {
   if (!body) {
     pendingCharacter = next;
     return;
   }
+  const hotSwap = mountedFigure === 'zenbot' && next.figure === 'zenbot' && zenbotFigure;
+  if (!hotSwap && (physics.active || physics.pressing)) {
+    physics.cancel();
+    restoreKitDrawing();
+    handOff(body.pet.x, body.pet.facing, body.pet.fy);
+  }
   void switchCharacter(next);
 });
 
 async function initializeCharacter() {
-  const initVersion = ++characterVersion;
+  characterVersion += 1;
   let initialError = null;
   let figure = null;
   if (initialFigure === 'xingyin') {
@@ -835,9 +1005,7 @@ async function initializeCharacter() {
     }
   } else if (initialFigure === 'zenbot') {
     try {
-      const created = await createZenbotFor(character, initVersion);
-      figure = created.figure;
-      mountedZenbotRenderer = created.renderer;
+      figure = await createZenbotRigFor();
     } catch (error) {
       initialError = error;
       console.error('[codex-pet] failed to create zenbot; falling back to terminal bot', error);
@@ -937,13 +1105,13 @@ window.pet?.onPanel(({ open }) => {
   requestAnchor();
 });
 window.addEventListener('wheel', (event) => {
-  if (!body || !hitTest(body.layout(), toStage(event))) return;
+  if (!body || !hitTest(currentLayout(), toStage(event))) return;
   event.preventDefault();
   if (performance.now() - lastWheelAt < 100) return;
   lastWheelAt = performance.now();
   void window.pet?.setScale({ delta: event.deltaY < 0 ? 0.1 : -0.1 }).catch(console.error);
 }, { passive: false });
 window.addEventListener('dblclick', (event) => {
-  if (body && hitTest(body.layout(), toStage(event))) window.pet?.openChat();
+  if (body && hitTest(currentLayout(), toStage(event))) window.pet?.openChat();
 });
 void initializeCharacter();

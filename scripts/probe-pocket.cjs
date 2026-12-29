@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain, screen } = require('electron');
 const fs = require('node:fs/promises');
+const { mkdtempSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
@@ -20,9 +21,12 @@ async function run() {
   // For a second Electron process, reuse only the previous isolated probe profile.
   const restart = process.argv.find(arg => arg.startsWith('--verify-scene-restart='))?.split('=')[1];
   if (restart) assert.match(restart, /^zenbot-pocket-ui-[a-zA-Z0-9]{6}$/);
-  const userData = restart ? path.join(os.tmpdir(), restart) : await fs.mkdtemp(path.join(os.tmpdir(), 'zenbot-pocket-ui-'));
+  // Choose the Chromium profile before the first await, including on the very first launch.
+  const userData = restart ? path.join(os.tmpdir(), restart) : mkdtempSync(path.join(os.tmpdir(), 'zenbot-pocket-ui-'));
   console.log('Probe directory:', userData);
-  app.setPath('userData', userData); app.setAppPath(root);
+  app.setPath('userData', userData);
+  app.setPath('sessionData', userData);
+  app.setAppPath(root);
   process.argv.push('--chat');
   await import(pathToFileURL(path.join(root, 'src/main/main.js')).href);
   let window;
@@ -43,13 +47,27 @@ async function run() {
     const previous = JSON.parse(await fs.readFile(path.join(userData, 'geometry.json'), 'utf8'));
     assert.notEqual(previous.pid, process.pid);
     assert.equal(boot.data.chatScene, 'studio');
+    assert.equal(boot.data.petGravity, 1.8);
+    assert.equal(await evaluate("document.getElementById('pet-gravity').value"), '1.8');
+    assert.equal(boot.data.api.hasApiKey, true);
+    assert.ok(!Object.hasOwn(boot.data.api, 'apiKey') && !Object.hasOwn(boot.data.api, 'keyEncrypted'));
     assert.equal(await evaluate("document.documentElement.dataset.pfScene"), 'studio');
     assert.equal(await evaluate("document.getElementById('chat-scene').value"), 'studio');
-    console.log(JSON.stringify({ passed: true, sceneRestart: true, scene: boot.data.chatScene,
+    console.log(JSON.stringify({ passed: true, sceneRestart: true, encryptedKeyRestored: true, scene: boot.data.chatScene,
       previousPid: previous.pid, pid: process.pid, previousPort: previous.port, port: new URL(window.webContents.getURL()).port }));
     return;
   }
   assert.equal(boot.data.chatScene, 'aurora');
+  assert.equal(boot.data.petGravity, 1);
+  const rigPortrait = await evaluate(`(async () => {
+    const href = document.querySelector('#view-chat image').getAttribute('href');
+    const image = new Image();
+    image.src = href;
+    await image.decode();
+    return {href, width:image.naturalWidth, height:image.naturalHeight};
+  })()`);
+  assert.equal(rigPortrait.href, '/characters/zenbot/rig/portrait.png');
+  assert.ok(rigPortrait.width && rigPortrait.height);
   assert.equal(boot.data.backend.ready, false);
   assert.ok(Array.isArray(boot.data.models));
   const checkConnectButton = async () => {
@@ -62,7 +80,7 @@ async function run() {
   const change = (id, value, event = 'change') => evaluate(`${$(id)}.value=${JSON.stringify(value)};
     ${$(id)}.dispatchEvent(new Event('${event}', { bubbles:true }))`);
   const readyView = async id => {
-    await until(() => evaluate(`!${$(id)}.hidden && !${$('panel')}.inert && ${$('pixel-mask')}.hidden`), id);
+    await until(() => evaluate(`!${$(id)}.hidden && !${$('panel')}.inert && !${$('pixel-mask')}`), id);
     assert.equal(await evaluate(`[...document.querySelectorAll('.view')].every(v =>
       v.id === '${id}' ? !v.inert && !v.hidden : v.inert && v.hidden)`), true);
   };
@@ -135,11 +153,12 @@ async function run() {
   };
 
   async function capture(name, targets) {
-    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    await frame();
     const file = path.join(userData, 'pocket-' + name + '.png');
+    window.webContents.invalidate();
     await fs.writeFile(file, (await window.webContents.capturePage()).toPNG());
     geometry[name] = await evaluate(`(() => {
-      const visible = [...document.querySelectorAll('main,.view:not([hidden]),#settings-scroll,#conversation,#composer,#tabs')]
+      const visible = [...document.querySelectorAll('main,.view:not([hidden]),#settings-scroll,#conversation,#composer,.composer-main,.toolbar,#tabs')]
         .filter(el => el.clientWidth > 0);
       const overflow = visible.filter(el => el.scrollWidth > el.clientWidth).map(el => el.id);
       const controls = {};
@@ -202,16 +221,92 @@ async function run() {
   assert.ok(visual.outer && visual.clean);
   assert.equal(visual.ink, '#171a24');
   assert.ok(parseFloat(visual.focus)>=2);
-  await until(() => window.isVisible() && !window.webContents.isLoading(), 'visible chat window');
+  await until(() => !window.webContents.isLoading(), 'chat document load');
+  await until(() => window.isVisible(), 'native chat window show');
   window.focus();
   await until(() => window.isFocused(), 'native chat focus');
   await frame();
+  const topControls = ['title','chrome-toggle','close'];
+  const fullControls = [...topControls,'workspace','pet-smaller','pet-scale','pet-larger','mute','chat-toggle','browse-toggle','settings-toggle'];
+  const compactControls = ['draft','composer-toggle','send'];
+  const expandedControls = [...compactControls,'images','record'];
+  const welcome = ['quick-cn','quick-relay'];
+  async function bars(collapsed, compact) {
+    const sizes = await evaluate(`(() => {
+      const el = id => document.getElementById(id);
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const visible = node => !!node.getClientRects().length;
+      const top = el('chrome-toggle'), bottom = el('composer-toggle');
+      const style = getComputedStyle(document.querySelector('main'));
+      return {
+        width: rect('main').width - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth),
+        height: rect('main').height - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth),
+        chrome: rect('.toolbar').height + rect('#tabs').height, heading: rect('.heading').width,
+        composer: rect('#composer').height, conversation: rect('#conversation').height,
+        top: [el('tabs').hidden, top.ariaExpanded, top.ariaLabel, top.title],
+        bottom: [el('composer-tools').hidden, bottom.ariaExpanded, bottom.ariaLabel, bottom.title, el('draft').rows],
+        extras: [...document.querySelectorAll('.mark,#workspace,.scale,#mute,#tabs')].map(visible),
+        tools: ['images','record'].map(id => visible(el(id))),
+        placeholderFits: !!el('draft').value || el('draft').scrollHeight <= el('draft').clientHeight,
+        fits: [...document.querySelectorAll('.toolbar button,#composer button')].filter(visible)
+          .every(b => b.clientHeight >= 22 && b.scrollWidth <= b.clientWidth && b.scrollHeight <= b.clientHeight),
+      };
+    })()`);
+    assert.deepEqual(sizes.top, [collapsed, String(!collapsed), collapsed ? '展开顶栏' : '收起顶栏',
+      collapsed ? '展开顶部标题与切换栏' : '收起顶部栏以扩大聊天区域']);
+    assert.deepEqual(sizes.bottom, [compact, String(!compact), compact ? '展开输入工具' : '收起为单行输入框',
+      compact ? '展开多行输入、图片与录音' : '收起为单行输入框', compact ? 1 : 3]);
+    assert.deepEqual(sizes.extras, Array(5).fill(!collapsed));
+    assert.deepEqual(sizes.tools, [!compact,!compact]);
+    assert.ok(sizes.heading >= 135 && sizes.fits && sizes.placeholderFits, JSON.stringify(sizes));
+    return sizes;
+  }
+  function assertRestored(actual, expected) {
+    // At 125% vs 150% DPI a 2px border occupies 1.6 vs 2 CSS pixels.
+    // Only the flexible heading and conversation should absorb that change.
+    const { width, height, heading, conversation, ...fixed } = actual;
+    const { width: w, height: h, heading: title, conversation: chat, ...original } = expected;
+    assert.deepEqual(fixed, original);
+    assert.ok(Math.abs(width - w) <= 1 && Math.abs(height - h) <= 1, JSON.stringify(actual));
+    assert.ok(Math.abs((heading - title) - (width - w)) < .02, JSON.stringify(actual));
+    assert.ok(Math.abs((conversation - chat) - (height - h)) < .02, JSON.stringify(actual));
+  }
+  async function toggleBar(id) {
+    const before = await evaluate(`${$(id)}.ariaExpanded`);
+    await pointerClick('#' + id);
+    await until(() => evaluate(`${$(id)}.ariaExpanded !== '${before}'`), id);
+    assert.ok(await evaluate(`new Promise(resolve => requestAnimationFrame(() => resolve(
+      [...document.querySelectorAll('#composer,.message[data-pf-fold]')].filter(el => el.clientWidth).every(el => {
+        const box = el.querySelector(':scope > svg.pf-fold').viewBox.baseVal;
+        const r = el.getBoundingClientRect();
+        return Math.abs(box.width-r.width) < .01 && Math.abs(box.height-r.height) < .01;
+      })
+    )))`), 'folded frames after ' + id);
+  }
+  await until(() => evaluate(`document.querySelector('.portrait image').getBBox().width > 0`), 'portrait ready');
+  // The chat may open on the primary screen before the Rig reports its first anchor.
+  const pet = BrowserWindow.getAllWindows().find(entry => entry !== window);
+  await until(async () => {
+    if (pet.webContents.isLoading()) return false;
+    const display = screen.getDisplayMatching(pet.getBounds());
+    return screen.getDisplayMatching(window.getBounds()).id === display.id &&
+      await pet.webContents.executeJavaScript("document.querySelector('#petG')?.getBoundingClientRect().height > 80") &&
+      Math.abs(await evaluate('devicePixelRatio') - display.scaleFactor) < .01;
+  }, 'chat anchored on the pet display');
+  await frame();
+  const initial = await bars(false, true);
+  assert.ok(initial.composer <= 52);
+  const screenshot = await capture('chat', [...fullControls,...welcome,...compactControls]);
+  await toggleBar('chrome-toggle');
+  const collapsed = await bars(true, true);
+  assert.ok(initial.chrome - collapsed.chrome >= 45 && collapsed.conversation - initial.conversation >= 45);
+  const collapsedScreenshot = await capture('chrome-collapsed', [...topControls,...welcome,...compactControls]);
+  await toggleBar('chrome-toggle');
+  assertRestored(await bars(false, true), initial);
   const keyboard = window.webContents.debugger;
-  keyboard.attach();
-  try {
-    await keyboard.sendCommand('Emulation.setFocusEmulationEnabled', { enabled:true });
+  async function tabOrder(order) {
     await evaluate("document.getElementById('draft').focus()");
-    for (const next of ['images', 'record', 'send']) {
+    for (const next of order) {
       for (const type of ['rawKeyDown', 'keyUp']) {
         await keyboard.sendCommand('Input.dispatchKeyEvent', { type, key:'Tab', code:'Tab', windowsVirtualKeyCode:9 });
       }
@@ -219,12 +314,37 @@ async function run() {
       assert.ok(await evaluate(`document.activeElement.matches(':focus-visible') &&
         getComputedStyle(document.activeElement).outlineStyle !== 'none'`));
     }
+  }
+  let expanded, expandedScreenshot;
+  keyboard.attach();
+  try {
+    await keyboard.sendCommand('Emulation.setFocusEmulationEnabled', { enabled:true });
+    await tabOrder(['composer-toggle','send']);
+    await toggleBar('composer-toggle');
+    expanded = await bars(false, false);
+    assert.ok(expanded.composer - initial.composer >= 45);
+    expandedScreenshot = await capture('composer-expanded', [...fullControls,...welcome,...expandedControls]);
+    await tabOrder(['composer-toggle','images','record','send']);
+    await toggleBar('composer-toggle');
+    assertRestored(await bars(false, true), initial);
+    await evaluate(`${$('draft')}.focus(); ${$('draft')}.dispatchEvent(new KeyboardEvent('keydown',
+      {key:'Enter', shiftKey:true, isComposing:true, bubbles:true}))`);
+    await bars(false, true);
+    for (const type of ['keyDown','keyUp']) {
+      await keyboard.sendCommand('Input.dispatchKeyEvent', {
+        type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13, modifiers:8, text:type === 'keyDown' ? '\r' : '',
+      });
+    }
+    await focus('draft');
+    assert.equal(await evaluate(`${$('draft')}.value`), '\n');
+    assertRestored(await bars(false, false), expanded);
+    await toggleBar('composer-toggle');
+    assert.equal(await evaluate(`${$('draft')}.value`), '\n');
+    await change('draft','','input');
   } finally {
     keyboard.detach();
   }
   await evaluate("document.getElementById('draft').focus()");
-  await until(() => evaluate(`document.querySelector('.portrait image').getBBox().width > 0`), 'portrait ready');
-  const screenshot = await capture('chat', ['quick-cn','quick-relay','draft','images','record','send']);
   await evaluate(`window.__ticks = 0;
     const startOscillator = OscillatorNode.prototype.start;
     OscillatorNode.prototype.start = function (...args) {
@@ -256,19 +376,36 @@ async function run() {
     return window.__ticks - before;
   })()`);
   assert.equal(hoverCount, 1);
-  const start = await evaluate(`(() => {
-    const mask = ${$('pixel-mask')};
-    window.__phases = [];
-    new MutationObserver(() => {
-      if (mask.dataset.phase) window.__phases.push([mask.dataset.phase, ${$('view-chat')}.hidden, ${$('panel')}.inert]);
-    }).observe(mask, {attributes:true,attributeFilter:['data-phase']});
+  const viewTransition = await evaluate(`(() => {
+    const panel = ${$('panel')}, settings = ${$('view-settings')};
+    const controller = new AbortController();
+    const errors = [];
+    for (const type of ['error', 'unhandledrejection']) {
+      window.addEventListener(type, e => errors.push(String(e.message ?? e.reason)), { signal:controller.signal });
+    }
+    window.__endTransitionCheck = () => { controller.abort(); return errors; };
     ${$('send')}.click();
-    if (!mask.hidden) ${$('browse-toggle')}.click();
-    return [mask.hidden, mask.childElementCount, ${$('panel')}.inert, ${$('view-settings')}.hidden];
+    const effects = panel.getAnimations({subtree:true}).filter(a => a.constructor === Animation);
+    if (panel.inert) ${$('browse-toggle')}.click();
+    return {
+      mask: !!document.getElementById('pixel-mask'),
+      inert: panel.inert, switched: !settings.hidden && ${$('view-chat')}.hidden,
+      effects: effects.map(({effect}) => ({
+        id: effect.target.id, duration: effect.getTiming().duration,
+        frames: effect.getKeyframes().map(frame => [Number(frame.opacity), frame.transform]),
+      })),
+    };
   })()`);
-  assert.deepEqual(start, [reducedMotion, 160, !reducedMotion, !reducedMotion]);
+  assert.deepEqual(viewTransition, {
+    mask: false, inert: !reducedMotion, switched: true,
+    effects: reducedMotion ? [] : [{
+      id: 'view-settings', duration: 110, frames: [[.25, 'translateY(4px)'], [1, 'translateY(0px)']],
+    }],
+  });
   await checkSettings();
-  assert.deepEqual(await evaluate('window.__phases'), reducedMotion ? [] : [['cover',false,true],['reveal',true,true]]);
+  assert.deepEqual(await evaluate('window.__endTransitionCheck()'), []);
+  assert.equal(await evaluate("document.querySelector('.view:not([hidden])').getAnimations().length"), 0);
+  geometry.viewTransition = viewTransition;
   const apiScreenshot = await capture('api', [...fields,'get-key']);
   const apiKeyBounds = geometry.api.controls['api-key'];
   assert.equal(boot.data.api.presets.length, 19);
@@ -323,6 +460,7 @@ async function run() {
       ['', 'false', true, false, '粘贴你的站点地址后自动预览请求端点']);
   };
   await neutralAddress();
+  const emptyRelayScreenshot = await capture('relay-empty', [...fields, 'endpoint']);
   await evaluate(`${$('api-base')}.blur()`);
   await neutralAddress();
   for (const action of ['api-save', 'api-test', 'fetch-models']) {
@@ -344,7 +482,6 @@ async function run() {
   await change('api-preset','deepseek');
   await click('settings-close');
   await readyView('view-chat');
-  const pet = BrowserWindow.getAllWindows().find((entry) => entry !== window);
   const displays = screen.getAllDisplays();
   const petBounds = pet.getBounds();
   const petDisplay = displays.find((display) => {
@@ -417,6 +554,9 @@ async function run() {
   geometry.pet = stage;
   await fs.writeFile(petScreenshot, (await pet.webContents.capturePage()).toPNG());
   pet.webContents.send('pet:update', { state:'idle', bubble:null });
+  window.show();
+  window.focus();
+  await until(() => window.isFocused() && window.isVisible(), 'chat focus after pet drag');
   const area = screen.getDisplayMatching(window.getBounds()).workArea;
   const bounds = window.getBounds();
   assert.ok(bounds.x >= area.x && bounds.x + bounds.width <= area.x + area.width);
@@ -444,9 +584,27 @@ async function run() {
   await click('chat-toggle');
   await readyView('view-chat');
   const image = (await fs.readFile(path.join(root, 'assets/tray.png'))).toString('base64');
-  await evaluate(`(() => {const transfer=new DataTransfer();transfer.items.add(new File([Uint8Array.from(atob('${image}'),value=>value.charCodeAt(0))],'tray.png',{type:'image/png'}));document.getElementById('draft').dispatchEvent(new ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true}));})()`);
+  const attachImage = type => evaluate(`(() => {
+    const transfer = new DataTransfer();
+    const bytes = Uint8Array.from(atob('${image}'), value => value.charCodeAt(0));
+    transfer.items.add(new File([bytes], 'tray.png', {type:'image/png'}));
+    const options = {bubbles:true,cancelable:true};
+    ${$('draft')}.dispatchEvent('${type}' === 'drop'
+      ? new DragEvent('drop', {...options, dataTransfer:transfer})
+      : new ClipboardEvent('paste', {...options, clipboardData:transfer}));
+  })()`);
+  await attachImage('drop');
+  await until(() => evaluate(`document.querySelectorAll('.attachment').length === 1 && !${$('send')}.disabled`), 'drop in compact composer');
+  await pointerClick('.attachment button');
+  await until(() => evaluate("!document.querySelector('.attachment')"), 'remove dropped image');
+  await attachImage('paste');
   await until(() => evaluate(`document.querySelectorAll('.attachment').length === 1`), 'local image attachment');
   await checkConnectButton();
+  await bars(false, true);
+  await capture('attachment', ['attachments',...compactControls]);
+  await toggleBar('composer-toggle');
+  await capture('attachment-expanded', ['attachments',...expandedControls]);
+  await toggleBar('composer-toggle');
   await evaluate(`document.getElementById('send').click()`);
   await checkSettings();
   assert.equal(await evaluate(`document.getElementById('draft').value`), '给这张图配一句桌宠开场白吧。');
@@ -465,6 +623,13 @@ async function run() {
   await click('browse-close');
   await readyView('view-chat');
   await focus('browse-toggle');
+  await click('browse-toggle');
+  await readyView('browser');
+  await toggleBar('chrome-toggle');
+  await click('browse-close');
+  await readyView('view-chat');
+  await focus('chrome-toggle');
+  await toggleBar('chrome-toggle');
   const replace = (name, handler) => { ipcMain.removeHandler(`companion:${name}`); ipcMain.handle(`companion:${name}`, handler); };
   await evaluate(`${$('draft')}.focus();
     document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
@@ -530,6 +695,7 @@ async function run() {
   replace('create', () => ({ ok: true, data: thread }));
   replace('select', () => ({ ok: true, data: {} }));
   const sends = [];
+  let finishStream;
   replace('send', async (_event, payload) => {
     sends.push(payload);
     if (sends.length === 1) { await pause(150); return { ok: false, error: '模拟失败，保留草稿' }; }
@@ -550,8 +716,10 @@ async function run() {
     emit('item/agentMessage/delta', { itemId: 'message-fixture', delta });
     await until(() => evaluate(`document.querySelector('.message.agent svg').viewBox.baseVal.height > ${initialHeight}`), 'stream resizes frame');
     const assistant = { id: 'message-fixture', type: 'agentMessage', text: '试试这句！' + delta };
-    emit('item/completed', { item: assistant });
-    emit('turn/completed', { turn: { ...turn, items: [user,assistant], status: 'completed' } });
+    finishStream = () => {
+      emit('item/completed', { item: assistant });
+      emit('turn/completed', { turn: { ...turn, items: [user,assistant], status: 'completed' } });
+    };
     return { ok: true, data: { turn } };
   });
   await evaluate(`document.getElementById('composer').requestSubmit();document.getElementById('composer').requestSubmit()`);
@@ -561,6 +729,14 @@ async function run() {
   assert.equal(await evaluate(`document.querySelectorAll('.attachment').length`), 1);
   await evaluate(`document.getElementById('composer').requestSubmit()`);
   try {
+    await until(() => evaluate(`!${$('stop')}.hidden && ${$('send')}.textContent === '发送 ↑' && ${$('send')}.disabled`), 'active stream controls');
+    await bars(false, true);
+    await capture('stream', [...compactControls,'stop']);
+    await toggleBar('composer-toggle');
+    await bars(false, false);
+    await capture('stream-expanded', [...expandedControls,'stop']);
+    await toggleBar('composer-toggle');
+    finishStream();
     await until(() => evaluate(`document.getElementById('messages').textContent.includes('试试这句！') && !document.getElementById('send').disabled`), 'stream response');
   } catch (error) {
     console.error('stream diagnostic', await evaluate(`JSON.stringify({
@@ -591,6 +767,17 @@ async function run() {
   await click('settings-toggle');
   await readyView('view-settings');
   await evaluate("document.getElementById('advanced').open=false; document.querySelector('#local-settings summary').click(); document.getElementById('chat-scene').focus()");
+  assert.deepEqual(await evaluate(`[${$('pet-gravity')}.min, ${$('pet-gravity')}.max, ${$('pet-gravity')}.step, ${$('gravity-reading')}.value]`),
+    ['0.4','2.5','0.01','1.0x · 标准']);
+  const gravity = () => pet.webContents.executeJavaScript('window.__petPhysics.snapshot().gravity');
+  await change('pet-gravity', .68, 'input');
+  await until(async () => await gravity() === .68, 'light gravity broadcast');
+  assert.equal(await evaluate(`${$('gravity-reading')}.value`), '0.68x · 轻盈');
+  await change('pet-gravity', 1.8);
+  await until(async () => await gravity() === 1.8, 'heavy gravity broadcast');
+  assert.equal(JSON.parse(await fs.readFile(path.join(userData, 'config.json'), 'utf8')).window.petGravity, 1.8);
+  await evaluate(`${$('pet-gravity')}.scrollIntoView({block:'center'})`);
+  const gravityScreenshot = await capture('gravity', ['pet-gravity','gravity-reading','api-save']);
   const savedBase = await evaluate(`${$('api-base')}.value`);
   await change('api-preset','deepseek');
   await change('api-preset','relay');
@@ -601,19 +788,40 @@ async function run() {
       if (to === path.join(userData, 'config.json')) throw new Error('probe write rejection');
       return rename(from, to);
     };
+    await change('pet-gravity', 2.4);
+    await until(() => evaluate("document.getElementById('api-status').textContent.includes('重力保存失败')"), 'gravity rollback');
+    assert.ok(await evaluate("document.getElementById('api-status').classList.contains('bad')"));
+    assert.equal(await evaluate(`${$('pet-gravity')}.value`), '1.8');
+    assert.equal(await gravity(), 1.8);
     await change('chat-scene', 'studio');
     await until(() => evaluate("document.getElementById('api-status').textContent.includes('配色保存失败')"), 'scene rollback');
     assert.equal(await evaluate("document.documentElement.dataset.pfScene"), 'aurora');
     assert.equal(JSON.parse(await fs.readFile(path.join(userData, 'config.json'), 'utf8')).window.chatScene,'aurora');
   } finally { fs.rename = rename; }
+  await focus('chat-scene');
   await scene('reading','rgb(242, 236, 224)');
+  await focus('chat-scene');
   const readingScreenshot = await capture('reading',['chat-scene','api-save']);
+  async function checkSceneBars(name) {
+    await bars(false, true);
+    const compactScreenshot = await capture(name, [...fullControls,...compactControls]);
+    await toggleBar('chrome-toggle');
+    await toggleBar('composer-toggle');
+    await bars(true, false);
+    await capture(name + '-expanded', [...topControls,...expandedControls]);
+    await toggleBar('composer-toggle');
+    await toggleBar('chrome-toggle');
+    await click('settings-toggle');
+    await readyView('view-settings');
+    return compactScreenshot;
+  }
+  await click('chat-toggle');
+  await readyView('view-chat');
+  await checkSceneBars('reading-chat');
   await scene('studio','rgb(26, 30, 36)');
   await click('chat-toggle');
   await readyView('view-chat');
-  const studioScreenshot = await capture('studio',['draft','send']);
-  await click('settings-toggle');
-  await readyView('view-settings');
+  const studioScreenshot = await checkSceneBars('studio');
   assert.equal(await evaluate("document.getElementById('chat-scene').value"), 'studio');
   await scene('aurora','rgb(231, 239, 247)');
   await click('chat-toggle');
@@ -633,13 +841,25 @@ async function run() {
   assert.ok(await evaluate("!window.__oldBubble.isConnected && !window.__oldBubble.querySelector('.pf-fold')"));
   await checkFrames();
   replace('transcribe', () => ({ ok: true, data: { text: '录音通路检查' } }));
-  await evaluate(`document.getElementById('record').click()`);
+  await toggleBar('composer-toggle');
+  // Simulate folding while waiting for microphone access.
+  await evaluate(`${$('record')}.click(); ${$('composer-toggle')}.click()`);
   await until(() => evaluate(`document.getElementById('record').classList.contains('recording')`), 'record capture');
+  await bars(false, false);
+  await capture('recording', expandedControls);
   await pause(300); window.hide();
   await until(() => evaluate(`document.getElementById('draft').value.includes('录音通路检查')`), 'hidden recording stop');
   assert.equal(await evaluate(`document.getElementById('record').classList.contains('recording')`), false);
   assert.deepEqual(await evaluate('window.__probeCspViolations'), []);
+  // Persist an isolated synthetic credential only after all network checks and screenshots.
+  const secret = 'pocket-probe-' + require('node:crypto').randomUUID();
+  const result = await evaluate(`window.companion['api-settings']({apiKey:${JSON.stringify(secret)}})`);
+  assert.equal(result.ok, true);
+  assert.equal(result.data.api.hasApiKey, true);
+  assert.ok(!Object.hasOwn(result.data.api, 'apiKey') && !Object.hasOwn(result.data.api, 'keyEncrypted'));
   await scene('studio','rgb(26, 30, 36)');
+  const disk = await fs.readFile(path.join(userData,'config.json'), 'utf8');
+  assert.ok(!disk.includes(secret) && JSON.parse(disk).api.keyEncrypted, 'no plaintext key in config');
   await evaluate("localStorage.removeItem('zenbot.chat.scene')");
   await evaluate(`window.addEventListener('pagehide', () => {
     const clean = window.__folds.stats().activeCount === 0 && !document.querySelector('svg.pf-fold');
@@ -651,12 +871,18 @@ async function run() {
   });
   assert.equal(await evaluate("sessionStorage.getItem('probe-clean')"), 'true');
   await until(() => evaluate("!document.getElementById('draft').disabled && document.documentElement.dataset.pfScene === 'studio'"), 'restore scene without cache');
+  assert.equal(await evaluate(`${$('pet-gravity')}.value`), '1.8');
+  await bars(false, true);
   await evaluate("localStorage.removeItem('zenbot.chat.scene')");
   await fs.writeFile(path.join(userData, 'geometry.json'), JSON.stringify(geometry, null, 2));
   window.show(); window.close();
   assert.equal(window.isDestroyed(), false); assert.equal(window.isVisible(), false);
   assert.equal(pet.isDestroyed(), false);
-  console.log(JSON.stringify({ passed: true, apiGuide: true, baseReset: true, neutralAddress: true, scenePersisted: true, sceneRollback: true, foldedFrames: true, sceneSwitch: true, defaultUnconfigured: true, connectModelEntry: true, domesticPresetAutoFill: true, relayStationConfig: true, pixelTransition: true, buttonSound: true, reducedMotion, cspClean: true, apiKeyBounds, singleDisplay: true, size: [nativeSize.width, nativeSize.height], scalePersists: true, folderSearch: true, localImageDraft: true, draftIsolation: true, apiSettingsGate: true, simulatedStream: true, duplicatePrevented: true, failurePreservesInput: true, uncertainGatesSend: true, threadDateMilliseconds: true, drawerInert: true, hidingStopsMic: true, closeHides: true, screenshot, apiScreenshot, guideScreenshot, readingScreenshot, relayScreenshot, projectsScreenshot, messagesScreenshot, studioScreenshot, petScreenshot }));
+  console.log(JSON.stringify({ passed: true, chromeToggle: true, composerToggle: true, shiftEnter: true,
+    rigPortrait, gravityScreenshot, gravityPersists:true, gravityRollback:true, gravityLive:true,
+    chromeExpandedHeight: initial.chrome, chromeCollapsedHeight: collapsed.chrome,
+    composerCompactHeight: initial.composer, composerExpandedHeight: expanded.composer,
+    collapsedScreenshot, expandedScreenshot, apiGuide: true, protectedKey: true, baseReset: true, neutralAddress: true, scenePersisted: true, sceneRollback: true, foldedFrames: true, sceneSwitch: true, defaultUnconfigured: true, connectModelEntry: true, domesticPresetAutoFill: true, relayStationConfig: true, pixelTransition: false, viewTransition, buttonSound: true, reducedMotion, cspClean: true, apiKeyBounds, singleDisplay: true, size: [nativeSize.width, nativeSize.height], scalePersists: true, folderSearch: true, localImageDraft: true, draftIsolation: true, apiSettingsGate: true, simulatedStream: true, duplicatePrevented: true, failurePreservesInput: true, uncertainGatesSend: true, threadDateMilliseconds: true, drawerInert: true, hidingStopsMic: true, closeHides: true, screenshot, apiScreenshot, guideScreenshot, readingScreenshot, emptyRelayScreenshot, relayScreenshot, projectsScreenshot, messagesScreenshot, studioScreenshot, petScreenshot }));
 }
 
 run().then(() => app.quit()).catch((error) => { console.error(error); app.exit(1); });

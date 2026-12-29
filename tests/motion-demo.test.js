@@ -62,6 +62,6 @@ test('old star and robot preferences migrate to the dynamic zenbot', () => {
   for (const figure of ['xingyin', 'terminal-bot']) {
     const migrated = normalizeCharacterConfig({ figure, zenbotRenderer: 'sprite' });
     assert.equal(migrated.figure, 'zenbot');
-    assert.equal(migrated.zenbotRenderer, 'auto');
+    assert.equal(migrated.zenbotRenderer, 'rig');
   }
 });

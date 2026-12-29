@@ -2,7 +2,7 @@ export const DEFAULT_PET_SCALE = 0.7;
 
 export function normalizePetScale(value) {
   return typeof value === 'number' && Number.isFinite(value)
-    ? Math.round(Math.max(0.45, Math.min(1.25, value)) * 100) / 100
+    ? Math.round(Math.max(0.4, Math.min(1.4, value)) * 100) / 100
     : DEFAULT_PET_SCALE;
 }
 

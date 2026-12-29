@@ -2,7 +2,7 @@ export const MOTION_CHOICES = Object.freeze([
   ['walk', '走路'], ['run', '跑步'], ['stand', '站立'], ['jump', '跳跃'],
   ['hop', '小跳'], ['look', '张望'], ['turn', '转身'], ['nod', '点头'],
   ['shake', '摇头'], ['spin', '旋转'], ['sit', '坐下'], ['wave', '招手'],
-  ['bow', '鞠躬'], ['shiver', '发抖'], ['flap', '扑腾'],
+  ['bow', '鞠躬'], ['shiver', '发抖'], ['flap', '扑腾'], ['dance', '跳舞'],
 ]);
 
 const SEQUENCE = [
@@ -14,6 +14,10 @@ export function performMotion(body, word) {
   if (!body || !MOTION_CHOICES.some(([id]) => id === word)) return false;
   if (body.busy()) return false;
   body.setRoam('off');
+  if (word === 'dance') {
+    Object.assign(body.pet, { mode: 'dance', modeT: 0, dur: 3.4, lastAct: 'dance', pulse: null });
+    return true;
+  }
   if (word === 'walk' || word === 'run') {
     const { minX, maxX } = body.bounds;
     const target = body.pet.x < (minX + maxX) / 2 ? maxX - 12 : minX + 12;
@@ -80,7 +84,7 @@ export function mountMotionControls(body, options = {}) {
   figure.addEventListener('change', async () => {
     figure.disabled = true;
     try {
-      const result = await options.selectCharacter({ figure: figure.value, zenbotRenderer: 'auto' });
+      const result = await options.selectCharacter({ figure: figure.value });
       if (!result?.ok) throw new Error('角色切换失败');
       demo.setAutomatic(true);
       automatic.textContent = '暂停自动演示';
@@ -127,7 +131,7 @@ export function mountMotionControls(body, options = {}) {
     actions.append(button);
   }
   const hint = document.createElement('small');
-  hint.textContent = '直接点动作即可；鼠标可拎起、拖动并甩出角色。zenbot 眨眼、口型复用自身表情局部，鲸鱼娘保留原版独立五官。';
+  hint.textContent = '点击动作让 Zenbot 动起来，也可以用鼠标拎起、拖动或甩出角色。眨眼和口型会随当前表情变化。';
   panel.append(title, figure, expressions, automatic, talk, status, actions, hint);
   document.body.append(panel);
   return Object.assign(demo, { syncCharacter(next) { figure.value = next.figure; } });

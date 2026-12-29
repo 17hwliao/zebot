@@ -16,12 +16,11 @@ import {
 } from '../src/renderer/characters/zenbot-rig-motions.js';
 import { createZenbotRigFigure } from '../src/renderer/figures/zenbot-rig.js';
 import { loadConfig, saveConfig, normalizeCharacterConfig } from '../src/main/config.js';
-import { buildMenuModel, buildZenbotRendererItems } from '../src/main/menu-model.js';
+import { buildMenuModel } from '../src/main/menu-model.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const RIG_ROOT = path.join(ROOT, 'assets/characters/zenbot/rig');
-const SPRITE_MANIFEST_PATH = path.join(ROOT, 'assets/characters/zenbot/manifest.json');
 const RIG_MANIFEST_PATH = path.join(RIG_ROOT, 'manifest.json');
 
 function collectPngs(dir, prefix = '', out = new Set()) {
@@ -189,12 +188,10 @@ function createMockWebGLSurface() {
 
 test('shipped on-disk zenbot rig manifest validates with full 19 parts, 19 expressions, 18 motions', () => {
   const rawRig = JSON.parse(fs.readFileSync(RIG_MANIFEST_PATH, 'utf8'));
-  const rawSprite = JSON.parse(fs.readFileSync(SPRITE_MANIFEST_PATH, 'utf8'));
   const availableFiles = collectPngs(RIG_ROOT);
 
   const manifest = validateZenbotRigManifest(rawRig, {
     availableFiles,
-    referenceManifest: rawSprite,
   });
 
   assert.equal(manifest.parts.length, 19);
@@ -248,7 +245,6 @@ test('all 18 motions adapt cleanly to the real on-disk rig manifest with zero mi
 
 test('50 rapid rig create/draw/dispose switches release WebGL contexts cleanly without leaks', async () => {
   const rawRig = JSON.parse(fs.readFileSync(RIG_MANIFEST_PATH, 'utf8'));
-  const rawSprite = JSON.parse(fs.readFileSync(SPRITE_MANIFEST_PATH, 'utf8'));
   let totalLostContexts = 0;
 
   for (let i = 0; i < 50; i += 1) {
@@ -257,7 +253,6 @@ test('50 rapid rig create/draw/dispose switches release WebGL contexts cleanly w
       document: surface.document,
       baseUrl: '/characters/zenbot/rig/',
       manifest: rawRig,
-      spriteManifest: rawSprite,
       loadReferenceManifest: false,
       pixelRatio: 1,
     });
@@ -275,7 +270,6 @@ test('50 rapid rig create/draw/dispose switches release WebGL contexts cleanly w
 
 test('WebGL context loss recovers when restored before timeout, and fires onFailure after timeout', async () => {
   const rawRig = JSON.parse(fs.readFileSync(RIG_MANIFEST_PATH, 'utf8'));
-  const rawSprite = JSON.parse(fs.readFileSync(SPRITE_MANIFEST_PATH, 'utf8'));
   const surface = createMockWebGLSurface();
   let failures = 0;
 
@@ -283,7 +277,6 @@ test('WebGL context loss recovers when restored before timeout, and fires onFail
     document: surface.document,
     baseUrl: '/characters/zenbot/rig/',
     manifest: rawRig,
-    spriteManifest: rawSprite,
     loadReferenceManifest: false,
     contextLossTimeoutMs: 60,
     onFailure: () => { failures += 1; },
@@ -308,26 +301,20 @@ test('WebGL context loss recovers when restored before timeout, and fires onFail
 });
 
 test('zenbotRenderer config normalization, persistence, and menu availability', async () => {
-  assert.equal(normalizeCharacterConfig({}).zenbotRenderer, 'auto');
-  assert.equal(normalizeCharacterConfig({ figure: 'zenbot', zenbotRenderer: 'rig' }).zenbotRenderer, 'rig');
-  assert.equal(normalizeCharacterConfig({ zenbotRenderer: 'auto' }).zenbotRenderer, 'auto');
-  assert.equal(normalizeCharacterConfig({ zenbotRenderer: 'invalid' }).zenbotRenderer, 'auto');
+  for (const zenbotRenderer of [undefined, 'auto', 'sprite', 'invalid', 'rig']) {
+    assert.equal(normalizeCharacterConfig({ figure: 'zenbot', zenbotRenderer }).zenbotRenderer, 'rig');
+  }
 
   const tmpDir = fs.mkdtempSync(path.join(ROOT, '.tmp-config-test-'));
   try {
     await saveConfig(tmpDir, { character: { figure: 'zenbot', skin: 'muse', zenbotRenderer: 'auto' } });
     const loaded = await loadConfig(tmpDir);
     assert.equal(loaded.character.figure, 'zenbot');
-    assert.equal(loaded.character.zenbotRenderer, 'auto');
+    assert.equal(loaded.character.zenbotRenderer, 'rig');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  const disabledItems = buildZenbotRendererItems({ zenbotRenderer: 'sprite', rigAvailable: false });
-  assert.equal(disabledItems.find((x) => x.id === 'sprite').enabled, true);
-  assert.equal(disabledItems.find((x) => x.id === 'rig').enabled, false);
-  assert.equal(disabledItems.find((x) => x.id === 'auto').enabled, false);
-
-  const menu = buildMenuModel({ figure: 'zenbot', zenbotRenderer: 'rig', rigAvailable: true });
-  assert.ok(menu.some((x) => x.id === 'change-zenbot-renderer'));
+  const menu = buildMenuModel({ figure: 'zenbot' });
+  assert.equal(menu.some(x => x.id === 'change-zenbot-renderer'), false);
 });

@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
+import { PET_ACTIONS } from '../src/core/pet-capabilities.js';
 import {
   buildFigureItems,
   buildMenuModel,
   buildSkinItems,
-  buildZenbotRendererItems,
   skinListFromManifest,
 } from '../src/main/menu-model.js';
 
@@ -20,6 +20,15 @@ const skins = [
   { id: 'sleep', label: '睡衣', accent: '#a78bfa' },
   { id: 'lounge', label: '居家', accent: '#f97316' },
 ];
+
+test('the motion menu dispatches all 17 pet actions, including dance', () => {
+  const played = [];
+  const menu = buildMenuModel({ onMotion: word => played.push(word) });
+  const actions = menu.find(item => item.id === 'motion').submenu;
+  assert.equal(actions.find(item => item.id === 'dance').label, '跳舞');
+  for (const item of actions) item.click();
+  assert.deepEqual(played.sort(), [...PET_ACTIONS].sort());
+});
 
 test('nine skins keep manifest order and labels', () => {
   const items = buildSkinItems({ figure: 'xingyin', skin: 'muse', skins });
@@ -87,33 +96,9 @@ test('zenbot is offered as a figure and is disabled without its manifest', () =>
   assert.equal(missing.find((item) => item.id === 'zenbot').enabled, false);
 });
 
-test('zenbot exposes sprite, rig and auto renderer choices', () => {
-  let selected = null;
-  const items = buildZenbotRendererItems({
-    figure: 'zenbot',
-    zenbotRenderer: 'auto',
-    rigAvailable: true,
-    onSelectZenbotRenderer: (value) => { selected = value; },
-  });
-  assert.deepEqual(items.map((item) => item.id), ['sprite', 'rig', 'auto']);
-  assert.equal(items.find((item) => item.checked).id, 'auto');
-  items.find((item) => item.id === 'rig').click();
-  assert.equal(selected, 'rig');
-
-  const unavailable = buildZenbotRendererItems({ figure: 'zenbot', rigAvailable: false });
-  assert.equal(unavailable.find((item) => item.id === 'sprite').enabled, true);
-  assert.equal(unavailable.find((item) => item.id === 'rig').enabled, false);
-  assert.equal(unavailable.find((item) => item.id === 'auto').enabled, false);
-});
-
-test('renderer submenu appears only while zenbot is the current figure', () => {
-  const zenbot = buildMenuModel({ figure: 'zenbot', zenbotRenderer: 'rig' });
-  const item = zenbot.find((entry) => entry.id === 'change-zenbot-renderer');
-  assert.ok(item);
-  assert.equal(item.submenu.find((entry) => entry.checked).id, 'rig');
-
-  const xingyin = buildMenuModel({ figure: 'xingyin', skins, manifestReady: true });
-  assert.equal(xingyin.some((entry) => entry.id === 'change-zenbot-renderer'), false);
+test('zenbot has no renderer switch', () => {
+  const menu = buildMenuModel({ figure: 'zenbot' });
+  assert.equal(menu.some(entry => entry.id === 'change-zenbot-renderer'), false);
 });
 
 test('legacy figures and skins are absent from selectable menus', () => {

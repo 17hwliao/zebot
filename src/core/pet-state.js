@@ -49,6 +49,7 @@ export class PetStateMachine extends EventEmitter {
     this.pendingMotion = null;
     this.pendingMotionMeta = null;
     this.motionQueue = [];
+    this.lastExplicitActionAt = -Infinity;
     this.lastMotionPublishedAt = -Infinity;
     this.bubble = null;
     this.bubbleSeq = 0;
@@ -190,7 +191,9 @@ export class PetStateMachine extends EventEmitter {
         this.happyUntil = now + this.opts.happyHoldMs;
         this.speakingUntil = 0;
         this.state = 'happy';
-        this.motion(['jump', 'spin', 'wave'][Math.floor(this.random() * 3)]);
+        if (now - this.lastExplicitActionAt > 4000 && !this.pendingMotion && !this.motionQueue.length) {
+          this.motion(['jump', 'spin', 'wave'][Math.floor(this.random() * 3)]);
+        }
         this.bubble = this.makeBubble(event.summary ? `完成：${clip(event.summary, 80)}` : '完成 ✓', 'done', this.opts.happyHoldMs);
         break;
 
@@ -244,22 +247,24 @@ export class PetStateMachine extends EventEmitter {
         this.touch(event.kind);
         break;
 
+      case 'pet.control':
+        this.lastExplicitActionAt = this.lastEventAt = now;
+        break;
+
       case 'pet.action': {
-        const requestId = event.id ?? event.requestId ?? null;
-        if (MOTIONS.includes(event.action)) {
-          this.motion(event.action, {
-            id: requestId,
-            expression: EXPRESSIONS.includes(event.expression) ? event.expression : null,
-            holdMs: Number(event.holdMs) || 2600,
-            explicit: true,
-          });
-          this.lastEventAt = now;
-        } else if (requestId) {
-          this.emitReceipt({ id: requestId, action: event.action ?? null, status: 'dropped', reason: 'invalid-action', at: now });
+        const id = event.id ?? event.requestId ?? null;
+        const expression = EXPRESSIONS.includes(event.expression) ? event.expression : null;
+        const holdMs = Math.max(800, Math.min(8000, Number(event.holdMs) || 2600));
+        if (!MOTIONS.includes(event.action) && !expression) {
+          if (id) this.emitReceipt({ id, action: event.action ?? null, status: 'dropped', reason: 'invalid-action', at: now });
+          break;
         }
-        if (EXPRESSIONS.includes(event.expression) && (!MOTIONS.includes(event.action) || this.pendingMotion === event.action)) {
-          this.transientExpression = event.expression;
-          this.transientUntil = now + Math.max(800, Math.min(8000, Number(event.holdMs) || 2600));
+        this.lastExplicitActionAt = this.lastEventAt = now;
+        if (MOTIONS.includes(event.action)) {
+          this.motion(event.action, { id, expression, holdMs, explicit: true });
+        } else {
+          this.pendingMotionMeta = { expression, holdMs, explicit: true };
+          if (id) this.emitReceipt({ id, action: null, status: 'played', at: now });
         }
         break;
       }
@@ -339,9 +344,9 @@ export class PetStateMachine extends EventEmitter {
     const gap = Math.max(0, Number(this.opts.motionDispatchGapMs) || 0);
     const cooling = isExplicit && gap > 0 && now - this.lastMotionPublishedAt < gap;
 
-    if (!this.pendingMotion && !cooling) {
+    if (!this.pendingMotion && !cooling && (!isExplicit || !this.motionQueue.length)) {
       this.pendingMotion = word;
-      this.pendingMotionMeta = { id, expression, holdMs };
+      this.pendingMotionMeta = { id, expression, holdMs, explicit: isExplicit };
       return;
     }
 
@@ -352,7 +357,7 @@ export class PetStateMachine extends EventEmitter {
     }
 
     const tail = this.motionQueue[this.motionQueue.length - 1];
-    if (tail && tail.word === word && !id) {
+    if (tail && tail.word === word && tail.expression === expression && !id) {
       return;
     }
 
@@ -367,7 +372,7 @@ export class PetStateMachine extends EventEmitter {
         at: now,
       });
     }
-    this.motionQueue.push({ word, id, expression, holdMs });
+    this.motionQueue.push({ word, id, expression, holdMs, explicit: true });
     if (id) {
       this.emitReceipt({ id, action: word, status: 'queued', at: now });
     }
@@ -419,10 +424,6 @@ export class PetStateMachine extends EventEmitter {
         const next = this.motionQueue.shift();
         this.pendingMotion = next.word;
         this.pendingMotionMeta = next;
-        if (next.expression) {
-          this.transientExpression = next.expression;
-          this.transientUntil = now + Math.max(800, Math.min(8000, Number(next.holdMs) || 2600));
-        }
         changed = true;
       }
     }
@@ -471,6 +472,11 @@ export class PetStateMachine extends EventEmitter {
   publish() {
     const now = this.now();
     this.state = this.decide(now);
+    const explicit = this.pendingMotionMeta?.explicit;
+    if (explicit && this.pendingMotionMeta.expression) {
+      this.transientExpression = this.pendingMotionMeta.expression;
+      this.transientUntil = now + this.pendingMotionMeta.holdMs;
+    }
     const update = this.snapshot();
     const comparable = JSON.stringify({ ...update, rev: 0, motion: null });
     const hasMotion = Boolean(this.pendingMotion);
@@ -478,7 +484,10 @@ export class PetStateMachine extends EventEmitter {
     const publishedMeta = this.pendingMotionMeta;
     this.pendingMotion = null;
     this.pendingMotionMeta = null;
-    if (!hasMotion && comparable === this.lastPublished) return update;
+    if (!hasMotion && !explicit && comparable === this.lastPublished) return update;
+    update.explicitMotion = Boolean(hasMotion && explicit);
+    update.explicitExpression = explicit ? publishedMeta.expression : null;
+    if (update.explicitExpression) update.expressionHoldMs = publishedMeta.holdMs;
     this.lastPublished = comparable;
     this.rev += 1;
     update.rev = this.rev;

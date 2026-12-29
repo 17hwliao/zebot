@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import { shouldSkip } from './package-filter.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -14,15 +15,6 @@ const STAGE_DIR = path.join(DIST_DIR, STAGE_NAME);
 const APP_DIR = path.join(STAGE_DIR, 'resources', 'app');
 const ELECTRON_DIST = path.join(ROOT, 'node_modules', 'electron', 'dist');
 const ZIP_PATH = path.join(DIST_DIR, `${STAGE_NAME}-portable.zip`);
-
-function shouldSkip(srcPath) {
-  const rel = path.relative(ROOT, srcPath).replace(/\\/g, '/');
-  if (rel.startsWith('assets/characters/zenbot/rig/_build')) return true;
-  if (rel.startsWith('assets/characters/zenbot/source')) return true;
-  if (rel.startsWith('assets/characters/xingyin')) return true;
-  if (rel.endsWith('.pyc') || rel.includes('__pycache__')) return true;
-  return false;
-}
 
 async function copyFiltered(src, dst) {
   const stat = await fs.stat(src);

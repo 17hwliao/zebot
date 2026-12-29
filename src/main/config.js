@@ -3,12 +3,15 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { normalizePetScale } from './pocket-layout.js';
+import { normalizePetGravity } from '../renderer/pet-physics.js';
+export { normalizePetGravity };
 
 export const DEFAULT_CONFIG = {
   adapter: 'local',
   window: {
     height: 420,
     petScale: 0.7,
+    petGravity: 1,
     chatScene: 'aurora',
     chatMuted: false,
   },
@@ -34,14 +37,16 @@ export const DEFAULT_CONFIG = {
     keywordsFile: '',
     autostart: false,
   },
+  companion: { firstMetAt: '' },
   privacy: {
+    parachuteScreenGlance: false,
     persistAudio: false,
     showFullAgentText: false,
   },
   character: {
     figure: 'zenbot',
     skin: 'muse',
-    zenbotRenderer: 'auto',
+    zenbotRenderer: 'rig',
     calibration: { x: 0, y: 0, scale: 1 },
   },
 };
@@ -69,11 +74,26 @@ export function normalizeChatScene(value) {
   return ['aurora', 'reading', 'studio'].includes(value) ? value : 'aurora';
 }
 
+function companionPreferences(value) {
+  const first = value?.companion?.firstMetAt;
+  const valid = typeof first === 'string' && Number.isFinite(Date.parse(first)) && Date.parse(first) <= Date.now();
+  const privacy = value?.privacy;
+  return {
+    companion: { firstMetAt: valid ? new Date(first).toISOString() : '' },
+    privacy: {
+      ...DEFAULT_CONFIG.privacy,
+      ...(privacy && typeof privacy === 'object' && !Array.isArray(privacy) ? privacy : {}),
+      parachuteScreenGlance: privacy?.parachuteScreenGlance === true,
+    },
+  };
+}
+
 function normalizeWindow(value) {
   const settings = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   return {
     ...DEFAULT_CONFIG.window, ...settings,
     petScale: normalizePetScale(settings.petScale),
+    petGravity: normalizePetGravity(settings.petGravity),
     chatScene: normalizeChatScene(settings.chatScene),
     chatMuted: Boolean(settings.chatMuted),
   };
@@ -126,9 +146,6 @@ export function normalizeCalibration(value) {
 export function normalizeCharacterConfig(value) {
   const character = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const figure = 'zenbot';
-  const zenbotRenderer = character.figure === 'zenbot' && ['sprite', 'rig', 'auto'].includes(character.zenbotRenderer)
-    ? character.zenbotRenderer
-    : 'auto';
   const skin = typeof character.skin === 'string'
     && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(character.skin)
     ? character.skin
@@ -144,12 +161,12 @@ export function normalizeCharacterConfig(value) {
     figure,
     skin,
     ...(Object.keys(skins).length ? { skins } : {}),
-    zenbotRenderer,
+    zenbotRenderer: 'rig',
     calibration: normalizeCalibration(character.calibration),
   };
 }
 
-export async function loadConfig(userData) {
+export async function loadConfig(userData, { storage } = {}) {
   const file = path.join(userData, 'config.json');
   let stored = {};
   let raw = null;
@@ -188,13 +205,14 @@ export async function loadConfig(userData) {
     }
   }
   const config = merge(DEFAULT_CONFIG, stored);
+  Object.assign(config, companionPreferences(stored));
   config.api = normalizeApiConfig(stored.api);
   config.character = normalizeCharacterConfig(config.character);
   config.window = normalizeWindow(config.window);
   if (config.adapter === 'codex-session') config.adapter = 'local';
   if (config.gateway.enabled && !config.gateway.token) {
     config.gateway.token = crypto.randomBytes(32).toString('hex');
-    await saveConfig(userData, config);
+    await saveConfig(userData, config, { storage });
   }
   return config;
 }
@@ -228,11 +246,17 @@ async function writeConfigAtomically(file, contents, rename = fs.rename) {
   }
 }
 
-export async function saveConfig(userData, config, { rename = fs.rename } = {}) {
+export async function saveConfig(userData, config, { rename = fs.rename, storage } = {}) {
   const file = path.join(userData, 'config.json');
   const api = normalizeApiConfig(config?.api);
+  if (api.apiKey && storage) {
+    if (!await storage.isAsyncEncryptionAvailable()) throw new Error('本机加密服务不可用，密钥未保存，请稍后重试');
+    api.keyEncrypted = (await storage.encryptStringAsync(api.apiKey)).toString('base64');
+    api.apiKey = '';
+  }
   const next = {
     ...config,
+    ...companionPreferences(config),
     api,
     character: normalizeCharacterConfig(config?.character),
     window: normalizeWindow(config?.window),

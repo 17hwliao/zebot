@@ -3,6 +3,34 @@ import {
   ZENBOT_MOTION_IDS,
 } from './zenbot-manifest.js';
 import { sampleZenbotGait } from './zenbot-gait.js';
+import { interactionPose } from '../pet-physics.js';
+
+export const ZENBOT_GESTURES = ['nod', 'shake', 'spin', 'wave', 'bow', 'shiver', 'flap'];
+
+// The generated keyframes already carry their hearts, tears, Z's and notes.
+// Keeping the kit's matching particles would draw each symbol twice.
+export const ZENBOT_PARTICLES = Object.freeze({
+  heart: false,
+  z: false,
+  tear: false,
+  note: false,
+});
+
+export function chooseZenbotMotion(frame = {}, { turn = false } = {}) {
+  const gesture = frame?.gesture?.kind;
+  if (ZENBOT_GESTURES.includes(gesture)) return gesture;
+
+  const mode = typeof frame?.mode === 'string' ? frame.mode : 'idle';
+  if (mode === 'wake') return 'stand';
+  if (MODE_MOTIONS.has(mode)) return mode;
+  if (mode === 'air') return 'jump';
+  if (mode === 'crouch') {
+    const jumpV = Number(frame?.jumpV);
+    return Number.isFinite(jumpV) && jumpV >= 650 ? 'jump' : 'hop';
+  }
+  if (turn) return 'turn';
+  return null;
+}
 
 const TAU = Math.PI * 2;
 const MOTION_SCHEMA_VERSION = 1;
@@ -1005,6 +1033,23 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
     context.gait = context.gait ?? applyGait(active, elapsed, safeOptions, resolved.id === 'run');
   }
   applySecondary(active, safeFrame, safeOptions, context);
+  const interaction = safeFrame.interaction;
+  if (interaction) {
+    const p = interactionPose(interaction, t, safeFrame.facing);
+    const d = active.deformers;
+    Object.assign(d.body, { a: p.bodyRot ?? 0, sx: p.bodyScaleX ?? 1, sy: p.bodyScaleY ?? 1 });
+    d.chest.ty += p.chestY ?? 0;
+    d.head.a = p.headRot ?? 0;
+    d.head.ty += (p.headY ?? 0) + (p.gazeY ?? 0) * .22;
+    d.head.tx += (p.gazeX ?? 0) * .22;
+    d.arm_l.a = p.armLRot ?? 0;
+    d.arm_r.a = p.armRRot ?? 0;
+    d.leg_l.a = p.legL ?? 0;
+    d.leg_r.a = p.legR ?? 0;
+    Object.assign(d.hair_back, { a: p.hairSway ?? 0, ty: p.hairY ?? 0 });
+    Object.assign(d.skirt, { a: p.skirtSway ?? 0, ty: p.skirtY ?? 0 });
+    if (interaction.kind === 'peek') active.gaze = { x: p.gazeX, y: p.gazeY, weight: 1 };
+  }
   const deformers = finalizeDeformers(active);
   const alpha = {};
   for (const [id, value] of Object.entries(active.alpha ?? {})) {
@@ -1074,7 +1119,7 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
       gaitWeight: gait ? clean(gait.weight) : null,
     },
     expression: {
-      face: resolveExpressionFace(safeFrame, safeOptions),
+      face: resolveExpressionFace(interaction?.face ? interaction : safeFrame, safeOptions),
       mix: clean(faceMix),
       blink: clean(blink),
       eyeOpen: clean(1 - blink),

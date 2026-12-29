@@ -43,8 +43,8 @@ test('pocket keeps its chosen side while it fits and only flips when forced', ()
 
 test('pet scale clamps safely and persists independently of character calibration', async (context) => {
   assert.equal(normalizePetScale(NaN), 0.7);
-  assert.equal(normalizePetScale(-9), 0.45);
-  assert.equal(normalizePetScale(9), 1.25);
+  assert.equal(normalizePetScale(-9), 0.4);
+  assert.equal(normalizePetScale(9), 1.4);
   const userData = await fixture(context);
   const config = await loadConfig(userData);
   config.window.petScale = 0.85;
@@ -144,4 +144,20 @@ test('standalone runtime runs its idle state without attaching an agent or gatew
   runtime.start();
   try { assert.equal(runtime.adapter, null); assert.equal(runtime.stopped, false); }
   finally { runtime.stop(); }
+});
+
+test('saving API preferences preserves event routing for the selected conversation', async t => {
+  const userData = await fixture(t);
+  const events = [];
+  const config = { preset: 'ollama', model: 'local' };
+  const service = new CompanionService({ userData, defaultCwd: userData, apiConfig: config,
+    onPetEvent: event => events.push(event.type) });
+  t.after(() => service.cleanup());
+  const thread = await service.create({ cwd: userData });
+  await service.select(thread.id);
+  const boot = await service.setApiConfig({ ...config, temperature: .5 });
+  assert.equal(boot.selected, thread.id);
+  service.api.emit('event', { method: 'turn/started', params: { threadId: thread.id, turn: { id: 'sample' } } });
+  service.api.emit('event', { method: 'turn/completed', params: { threadId: thread.id, turn: { status: 'completed' } } });
+  assert.deepEqual(events, ['turn.started', 'turn.completed']);
 });

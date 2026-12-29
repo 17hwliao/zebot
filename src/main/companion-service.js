@@ -9,6 +9,7 @@ export class CompanionService extends EventEmitter {
     defaultCwd,
     searchRoots,
     onPetEvent,
+    onPetControl,
     attachmentService,
     apiConfig,
     apiService,
@@ -28,7 +29,9 @@ export class CompanionService extends EventEmitter {
       config: apiConfig,
       getAttachment: (id) => this.files.attachmentRecord(id),
       markAttachmentUsed: (id) => this.files.markAttachmentUsed(id),
-      onPetEvent: (event) => this.onPetEvent(event),
+      onPetEvent: event => event.type === 'pet.control' && onPetControl
+        ? onPetControl(event.control)
+        : this.onPetEvent(event),
     });
     this.provider = null;
     this.providerId = null;
@@ -201,7 +204,6 @@ export class CompanionService extends EventEmitter {
   async setApiConfig(config) {
     this.api.setConfig(config);
     this.providerInfo = null;
-    this.selected = null;
     return this.bootstrap();
   }
 
