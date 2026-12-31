@@ -716,7 +716,7 @@ export async function createZenbotRigFigure(options = {}) {
 
   let displayTime = 0;
   let lastFrameTime = null;
-  let draws = 0;
+  let draws = 0, motionStats = {};
   let contextLosses = 0;
   let lossTimer = null;
   let appliedGuide = null;
@@ -1031,6 +1031,7 @@ export async function createZenbotRigFigure(options = {}) {
       velocityX: finiteOr(Number(frame?.velX), finiteOr(Number(options.velocityX), 0)),
       gaitWeight: options.gaitWeight,
       sitK: frame?.sit,
+      turn: turnK > 0, turnElapsed: .4 * (1 - turnK),
     };
     let evalFrame = { ...frame, blink, eyeClose: blink };
     if (selection === 'turn') {
@@ -1050,11 +1051,9 @@ export async function createZenbotRigFigure(options = {}) {
     const bodyKey = adapted.deformerMapping?.body ?? 'body';
     if (states[bodyKey]) {
       const bodyState = { ...states[bodyKey] };
-      // kit/body.js already applies horizontal card-flip (`faceVis`) on turn/spin and
-      // vertical physics + squash (`fy`/`sq`) on crouch/air/land; damp rig body transforms
-      // so the two layers do not double-compress or double-jump.
-      if (selection === 'turn' || selection === 'spin') {
-        bodyState.sx = 1 + (finiteOr(bodyState.sx, 1) - 1) * 0.25;
+      // The Kit already mirrors facing on turn, but delegates spin entirely.
+      if (selection === 'turn') {
+        bodyState.sx = 1 + (finiteOr(bodyState.sx, 1) - 1) * .35;
       }
       if (frame?.mode === 'air' || frame?.mode === 'crouch' || frame?.mode === 'land') {
         if (bodyState.ty < 0) bodyState.ty *= 0.25;
@@ -1069,6 +1068,12 @@ export async function createZenbotRigFigure(options = {}) {
     if (adapted.alpha && typeof adapted.alpha === 'object') {
       states.alpha = { ...adapted.alpha, ...(states.alpha ?? {}) };
     }
+    if (adapted.z) states.z = { ...adapted.z };
+    if (adapted.tint) states.tint = { ...adapted.tint };
+    const seated = states.alpha?.sit_full > .5;
+    const root = seated ? states[adapted.deformerMapping?.sit_full ?? 'sit_full'] : states[bodyKey];
+    motionStats = { motion: selection, seated, turning: turnK > 0, sx: root?.sx, sy: root?.sy, tilt: root?.a,
+      turnZ: states.z?.arm_r, shade: states.tint?.hair_back?.[3] };
     states.mix = expressionTransition ? faceMix : 0;
     return {
       states,
@@ -1479,7 +1484,7 @@ export async function createZenbotRigFigure(options = {}) {
         state,
         motionEngine: motionEvaluator ? 'zenbot-rig-motions' : 'builtin',
         expression: currentExpression.id,
-        draws,
+        ...motionStats, draws,
         contextLosses,
         parts: manifest.parts.length,
         expressions: Object.keys(manifest.expressions).length,

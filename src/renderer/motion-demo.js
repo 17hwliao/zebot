@@ -14,6 +14,13 @@ export function performMotion(body, word) {
   if (!body || !MOTION_CHOICES.some(([id]) => id === word)) return false;
   if (body.busy()) return false;
   body.setRoam('off');
+  if (word === 'flap' && ['sit', 'sleep'].includes(body.pet?.mode)) {
+    // Keep the kit gesture and facial cue, but suppress its normal take-off.
+    const { mode, modeT, dur, willSleep, jumpV, jumpVx } = body.pet;
+    const ok = body.doWord(word);
+    Object.assign(body.pet, { mode, modeT, dur, willSleep, jumpV, jumpVx });
+    return ok;
+  }
   if (word === 'dance') {
     Object.assign(body.pet, { mode: 'dance', modeT: 0, dur: 3.4, lastAct: 'dance', pulse: null });
     return true;
@@ -76,21 +83,21 @@ export function mountMotionControls(body, options = {}) {
   status.className = 'motion-status';
   const demo = createMotionDemo(body, { onStatus: (text) => { status.textContent = text; } });
   const figure = document.createElement('select');
-  figure.setAttribute('aria-label', '角色');
-  for (const [id, label] of [['zenbot', 'zenbot']]) {
+  figure.setAttribute('aria-label', '渲染器');
+  for (const [id, label] of [['rig', 'Rig'], ['sprite', '精灵'], ['auto', '自动']]) {
     figure.add(new Option(label, id));
   }
-  figure.value = options.character.figure;
+  figure.value = options.character.zenbotRenderer ?? 'rig';
   figure.addEventListener('change', async () => {
     figure.disabled = true;
     try {
-      const result = await options.selectCharacter({ figure: figure.value });
-      if (!result?.ok) throw new Error('角色切换失败');
+      const result = await options.selectCharacter({ figure: 'zenbot', zenbotRenderer: figure.value });
+      if (!result?.ok) throw new Error('渲染器不可用');
       demo.setAutomatic(true);
       automatic.textContent = '暂停自动演示';
     } catch (error) {
       status.textContent = error.message;
-      figure.value = options.getCharacter().figure;
+      figure.value = options.getCharacter().zenbotRenderer ?? 'rig';
     } finally {
       figure.disabled = false;
     }
@@ -134,5 +141,5 @@ export function mountMotionControls(body, options = {}) {
   hint.textContent = '点击动作让 Zenbot 动起来，也可以用鼠标拎起、拖动或甩出角色。眨眼和口型会随当前表情变化。';
   panel.append(title, figure, expressions, automatic, talk, status, actions, hint);
   document.body.append(panel);
-  return Object.assign(demo, { syncCharacter(next) { figure.value = next.figure; } });
+  return Object.assign(demo, { syncCharacter(next) { figure.value = next.zenbotRenderer ?? 'rig'; } });
 }

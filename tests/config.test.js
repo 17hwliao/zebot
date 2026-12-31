@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   DEFAULT_CONFIG,
   normalizePetGravity,
+  normalizeCharacterConfig,
   loadConfig,
   normalizeApiConfig,
   normalizeChatScene,
@@ -261,4 +262,11 @@ test('updates.autoCheck defaults to true and persists explicit false safely', as
   config.updates = { autoCheck: false };
   await saveConfig(dir, config);
   assert.equal((await loadConfig(dir)).updates.autoCheck, false);
+});
+
+test('renderer preference is allowlisted independently of skin', () => {
+  for (const zenbotRenderer of ['rig', 'sprite', 'auto', 'invalid', null, undefined]) {
+    const expected = ['auto', 'sprite'].includes(zenbotRenderer) ? zenbotRenderer : 'rig';
+    assert.equal(normalizeCharacterConfig({ zenbotRenderer }).zenbotRenderer, expected);
+  }
 });

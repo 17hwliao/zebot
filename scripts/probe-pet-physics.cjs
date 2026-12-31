@@ -129,11 +129,14 @@ async function run() {
         badge:rect('.chute-badge'), bubble:document.querySelector('#bubble.show') ? rect('#bubble') : null,
         canopyId:chute.querySelector('.chute-canopy').dataset.canopy,
         hairLimit:state.hit[0].y - 130 * state.stage.S,
+        spriteTop:state.renderer === 'sprite'
+          ? rect('.zenbot-layer[opacity="1"] image').y : null,
         ropes:chute.querySelectorAll('.chute-lines path').length,
         gradients:chute.querySelectorAll('linearGradient, radialGradient').length,
         patterns:chute.querySelectorAll('pattern, image').length };
     })()`);
     const { crown, face, sign, label, badge, bubble, hairLimit } = geometry;
+    if (geometry.spriteTop !== null) assert.ok(sign.bottom < geometry.spriteTop, JSON.stringify(geometry));
     assert.equal(geometry.ropes, 4);
     assert.equal(geometry.patterns, 0);
     assert.ok(geometry.gradients >= 2);
@@ -569,9 +572,140 @@ async function run() {
   assert.ok(await inChat("[...document.querySelectorAll('.message.agent .content')].every(el => el.textContent.trim())"));
   const end = await snapshot();
   assert.ok(end.stats.draws > initial.stats.draws && !end.stats.failedTextures && !end.stats.contextLosses);
+  const parity = {};
+  const motion = word => win.webContents.send('pet:motion', word);
+  async function comparePoses(engine) {
+    motion('stand');
+    await pause(450);
+    const poses = parity[engine] = {};
+    for (const seated of [false, true]) {
+      const prefix = seated ? 'sit-' : '';
+      if (seated) {
+        motion('sit');
+        await until(s => s.mode === 'sit' && s.stats.seated, engine + ' sit');
+        await pause(550);
+      }
+      for (const word of seated ? ['nod','wave','turn','spin','flap'] : ['turn','spin']) {
+        const label = prefix + word;
+        motion(word);
+        const frame = await until(s => {
+          if (s.stats.seated !== seated || s.renderer !== engine) return false;
+          if (word === 'turn') return s.stats.turning && s.stats.sx < .94;
+          if (s.gesture !== word) return false;
+          if (word === 'spin') return s.stats.sx < -.62;
+          return Math.abs(s.stats.tilt) > .4 || Math.abs(s.stats.sy - 1) > .01;
+        }, engine + ' ' + label);
+        if (seated) assert.equal(frame.mode, 'sit');
+        if (engine === 'sprite') assert.equal(frame.stats.activeId, seated ? 'sit' : word);
+        if (engine === 'rig' && word === 'spin') {
+          assert.equal(frame.stats.turnZ, 52);
+          assert.ok(frame.stats.shade > 0);
+        }
+        poses[label] = { sx:frame.stats.sx, seated, image:frame.stats.activeId ?? frame.stats.motion };
+        await capture(engine + '-' + label, frame);
+        await until(s => !s.gesture && !s.stats.turning && s.stats.sx > .97, label + ' settle');
+      }
+    }
+    motion('stand');
+    await until(s => s.mode === 'idle' && !s.stats.seated, engine + ' stand');
+  }
+
+  await comparePoses('rig');
+  replies.set('使用精灵', { renderer:'sprite' });
+  replies.set('使用骨骼', { renderer:'rig' });
+  await ask('使用精灵');
+  const sprite = await until(s => s.renderer === 'sprite' && s.stats.cachedImages >= 37 && !s.stats.pendingIdle, 'sprite warmup', 20000);
+  assert.equal(sprite.skin, end.skin);
+  assert.ok(sprite.stats.cachedImages <= 48);
+  assert.equal(await evalPet("document.querySelectorAll('#petG canvas').length"), 0);
+  const savedEngine = async () => JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8')).character.zenbotRenderer;
+  assert.equal(await savedEngine(), 'sprite');
+  await comparePoses('sprite');
+  const skins = [];
+  async function switchSkin(id) {
+    const result = await evalPet("window.pet.selectCharacter({figure:'zenbot',skin:'" + id + "'})");
+    assert.ok(result.ok);
+    return until(s => s.renderer === 'sprite' && s.skin === id + '-default', id);
+  }
+  for (const id of ['aurora','crimson','claude','qwen','minimax','harness','chatgpt']) {
+    const skin = await switchSkin(id);
+    assert.equal(skin.stats.filtered, id !== 'aurora');
+    await pause(200);
+    await capture('sprite-' + id, await snapshot());
+    skins.push(id);
+  }
+  await switchSkin('aurora');
+  win.webContents.send('pet:update', { expression:'neutral', speaking:true });
+  const speaking = await until(s => s.stats.activeId === 'neutral' &&
+    (reducedMotion ? s.stats.talk === 0 : s.stats.talk > .5), 'sprite speech overlay');
+  await capture('sprite-talk', speaking);
+  win.webContents.send('pet:update', { speaking:false });
+  if (!reducedMotion) {
+    const blink = await until(s => s.stats.blink > .45 && s.stats.activeKind === 'expression', 'sprite blink');
+    await capture('sprite-blink', blink);
+  }
+  await ask('跳一下并开心');
+  const rising = await until(s => s.mode === 'air' && s.stats.expression === 'happy' && s.stats.activeId === 'jump', 'sprite jump+happy');
+  await capture('sprite-jump', rising);
+  await until(s => !['crouch','air','land'].includes(s.mode), 'sprite jump settled');
+  await ask('害羞一下');
+  await until(s => s.stats.activeId === 'shy' && s.stats.activeFrames === 1 && s.stats.expression === 'shy', 'sprite shy');
+  await pause(200);
+  await capture('sprite-shy', await snapshot());
+  await ask('跳支舞');
+  await until(s => s.mode === 'dance' && s.stats.activeId === 'dance', 'sprite dance');
+  await pause(300);
+  await capture('sprite-dance', await snapshot());
+  await ask('去左边探头');
+  await until(s => s.phase === 'peek' && s.interaction.peekSlide === 1, 'sprite peek');
+  const spriteFaces = new Set();
+  await until(s => {
+    if (s.face === s.stats.activeId && s.stats.expression === s.face) spriteFaces.add(s.face);
+    return spriteFaces.size >= 3;
+  }, 'sprite micro-expressions', 20000);
+  await capture('sprite-peek', await snapshot());
+  assert.equal((await switchSkin('crimson')).phase, 'peek');
+  await ask('回到桌面');
+  await until(s => s.phase === 'none', 'sprite exit peek');
+  await grab(await snapshot());
+  await move(mid, high + 130, 150);
+  let shaking;
+  for (let i = 0; i < 40; i++) {
+    await move(mid + Math.sin(i * .42) * 180, high + 130);
+    shaking = await snapshot();
+    if (shaking.stats.activeId === 'shiver') break;
+  }
+  assert.equal(shaking.phase, 'held');
+  assert.equal(shaking.stats.activeId, 'shiver');
+  await capture('sprite-shiver', shaking);
+  await move(mid, high, 240);
+  mouse('mouseUp', mid, high);
+  await until(s => s.phase === 'none', 'sprite release', 15000);
+  replies.set('精灵高抛', { gravity:.5, toss:{ power:'high', canopy:'neko-wink' } });
+  await ask('精灵高抛');
+  await until(s => s.phase === 'air' && s.vy < 0 && s.stats.activeId === 'jump', 'sprite ascent');
+  await until(s => s.parachute.open === 1 && s.stats.activeId === 'flap', 'sprite canopy');
+  for (const id of ids) {
+    assert.equal(await evalPet("window.__petPhysics.setCanopy('" + id + "')"), true);
+    await pause(50);
+    const snap = await snapshot();
+    assert.equal(snap.parachute.canopyId, id);
+    assert.equal(snap.stats.activeId, 'flap');
+    assert.equal((await checkCanopy()).canopyId, id);
+    await capture('sprite-' + id, snap);
+  }
+  await until(s => s.phase === 'landing' && s.stats.activeId === 'stand', 'sprite land', 15000);
+  await until(s => s.phase === 'none', 'sprite settled');
+  await ask('使用骨骼');
+  const restored = await until(s => s.renderer === 'rig' && s.stats.draws > 5, 'remount Rig');
+  assert.equal(restored.skin, 'crimson-default');
+  assert.equal(await savedEngine(), 'rig');
+  assert.equal(await evalPet("document.querySelectorAll('#petG canvas').length"), 1);
+  evidence.sprite = { skins, cached:sprite.stats.cachedImages, faces:[...spriteFaces], actions:['jump+happy','shy','dance'],
+    held:shaking.stats.activeId, canopies:ids, restored:restored.renderer };
   assert.deepEqual(await evalPet('window.__violations'), []);
   console.log(JSON.stringify({ passed:true, reducedMotion, area, renderer:end.renderer, parts:end.stats.parts, maxSwing,
-    evidence, flights, actionChecks, chatRequests, rigOnly:true,
+    evidence, flights, actionChecks, chatRequests, dualEngine:true, parity,
     parachute:firstTag, nextTag:second.parachute, fieldRefresh:true, geometry, screenGlance:observed.parachute,
     canopyRefresh:true, canopies, gridFree:true,
     simulatedGlance:true, captures, requests, preferencePersisted:true, cooldown:true,

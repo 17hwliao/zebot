@@ -166,7 +166,7 @@ export function normalizeCharacterConfig(value) {
     figure,
     skin,
     ...(Object.keys(skins).length ? { skins } : {}),
-    zenbotRenderer: 'rig',
+    zenbotRenderer: ['auto', 'sprite'].includes(character.zenbotRenderer) ? character.zenbotRenderer : 'rig',
     calibration: normalizeCalibration(character.calibration),
   };
 }

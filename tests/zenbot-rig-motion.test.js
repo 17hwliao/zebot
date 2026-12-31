@@ -42,10 +42,31 @@ function assertFiniteState(label, state) {
     for (const [field, value] of Object.entries(item)) {
       assert.equal(Number.isFinite(value), true, `${label}.${id}.${field}`);
     }
-    assert.ok(item.sx > 0 && item.sx <= 4, `${label}.${id}.sx`);
+    const signed = label === 'spin' && ['body', 'sit_full'].includes(id);
+    assert.ok((signed ? Math.abs(item.sx) >= .08 : item.sx >= .05) && Math.abs(item.sx) <= 4, label + '.' + id);
     assert.ok(item.sy > 0 && item.sy <= 4, `${label}.${id}.sy`);
   }
 }
+
+test('turn winds up, leads with the head, then rebounds on either base', () => {
+  const turn = motionT => evaluateZenbotRig({mode:'idle'}, 0, {turn:true, motionT}).deformers;
+  assert.ok(turn(.044).body.sy < .99);
+  assert.ok(turn(.12).head.tx > Math.abs(turn(.12).hair_back.tx));
+  assert.ok(turn(.35).body.sx > 1);
+  const seat = evaluateZenbotRig({mode:'sit', modeT:2, facing:-1}, 2, {previousFacing:1, turnElapsed:.19});
+  assert.ok(seat.deformers.sit_full.sx < .6 && seat.alpha.sit_full === 1);
+});
+
+test('spin crosses the back with signed widths, depth and tint on both bases', () => {
+  for (const mode of ['idle','sit']) {
+    const frames = Array.from({length:101}, (_,i) => evaluateZenbotRig({mode,modeT:2,gesture:{kind:'spin',k:i/100}},2));
+    const widths = frames.map(f => f.deformers[mode === 'sit' ? 'sit_full' : 'body'].sx);
+    assert.ok(widths.every(x => Math.abs(x) >= .08));
+    assert.ok(widths[0] > .9 && widths[48] < -.9 && widths[100] > .9);
+    assert.ok(frames[48].z.arm_r > frames[48].z.arm_l && frames[48].z.hair_back === undefined && frames[48].tint.hair_back[3] > .1);
+    assert.equal(frames[100].z, undefined);
+  }
+});
 
 function closeStates(actual, expected, epsilon = 1e-4) {
   for (const id of ZENBOT_RIG_DEFORMER_IDS) {

@@ -146,3 +146,22 @@ test('unknown fields survive validation at every level', () => {
   assert.equal(manifest.motions.wave.future, true);
   assert.notEqual(manifest, raw);
 });
+
+test('sprite frames, palettes and timing are normalized and reject unsafe inputs', () => {
+  const raw = rawManifest();
+  raw.skins = { crimson:{dir:'skins/crimson',filterMatrix:Array(20).fill(0)} };
+  raw.motions.wave = {frames:['a.png','b.png']};
+  const m = validateZenbotManifest(raw);
+  assert.equal(m.timing.poseSnapMs,65);
+  assert.equal(m.motions.wave.file,'a.png');
+  assert.equal(m.motions.wave.fps,12);
+  assert.equal(m.motions.wave.loop,false);
+  assert.ok(listZenbotAssets(m).includes('b.png'));
+  for (const patch of [{frames:[]},{frames:['../a.png']},{fps:0},{loop:1}]) {
+    assert.throws(() => validateZenbotManifest({...raw,motions:{...raw.motions,wave:{...raw.motions.wave,...patch}}}));
+  }
+  for (const skin of [{dir:'../x'},{dir:'https://x'},{filterMatrix:[1]}, {accent:'bad'}]) {
+    assert.throws(() => validateZenbotManifest({...raw,skins:{qwen:skin}}));
+  }
+  assert.throws(() => validateZenbotManifest({...raw,timing:{poseSnapMs:-1}}));
+});

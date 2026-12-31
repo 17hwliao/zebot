@@ -480,6 +480,8 @@ test('factory mounts on a mock WebGL surface, draws, and reports unrecoverable c
   figure.draw(petG, 'happy', { ...frame, t: 0.1, face: 'happy' });
   figure.draw(petG, 'happy', { ...frame, t: 0.25, face: 'happy' });
   figure.draw(petG, 'happy', { ...frame, t: 0.4, face: 'happy' });
+  figure.draw(petG, 'neutral', { ...frame, t:.5, gesture:{kind:'spin',k:.48} });
+  assert.ok(figure.stats.sx < -.9 && figure.stats.turnZ === 52 && figure.stats.shade > .1);
   assert.ok(figure.stats.draws >= 4);
   assert.ok(figure.stats.cachedTextures >= figure.stats.parts);
 

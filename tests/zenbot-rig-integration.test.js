@@ -302,7 +302,7 @@ test('WebGL context loss recovers when restored before timeout, and fires onFail
 
 test('zenbotRenderer config normalization, persistence, and menu availability', async () => {
   for (const zenbotRenderer of [undefined, 'auto', 'sprite', 'invalid', 'rig']) {
-    assert.equal(normalizeCharacterConfig({ figure: 'zenbot', zenbotRenderer }).zenbotRenderer, 'rig');
+    assert.equal(normalizeCharacterConfig({ figure: 'zenbot', zenbotRenderer }).zenbotRenderer, ['sprite', 'auto'].includes(zenbotRenderer) ? zenbotRenderer : 'rig');
   }
 
   const tmpDir = fs.mkdtempSync(path.join(ROOT, '.tmp-config-test-'));
@@ -310,11 +310,13 @@ test('zenbotRenderer config normalization, persistence, and menu availability', 
     await saveConfig(tmpDir, { character: { figure: 'zenbot', skin: 'muse', zenbotRenderer: 'auto' } });
     const loaded = await loadConfig(tmpDir);
     assert.equal(loaded.character.figure, 'zenbot');
-    assert.equal(loaded.character.zenbotRenderer, 'rig');
+    assert.equal(loaded.character.zenbotRenderer, 'auto');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  const menu = buildMenuModel({ figure: 'zenbot' });
-  assert.equal(menu.some(x => x.id === 'change-zenbot-renderer'), false);
+  const menu = buildMenuModel({ figure: 'zenbot', zenbotRigAvailable: true, zenbotSpriteAvailable: false });
+  const engines = menu.find(x => x.id === 'change-zenbot-renderer').submenu;
+  assert.equal(engines.find(x => x.id === 'rig').checked, true);
+  assert.equal(engines.find(x => x.id === 'sprite').enabled, false);
 });

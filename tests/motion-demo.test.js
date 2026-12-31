@@ -58,10 +58,24 @@ test('zenbot feet follow the kit gait phase even when mode clocks differ', () =>
   }
 });
 
-test('old star and robot preferences migrate to the dynamic zenbot', () => {
+test('old figure preferences migrate to Zenbot and retain valid renderer choices', () => {
   for (const figure of ['xingyin', 'terminal-bot']) {
-    const migrated = normalizeCharacterConfig({ figure, zenbotRenderer: 'sprite' });
-    assert.equal(migrated.figure, 'zenbot');
-    assert.equal(migrated.zenbotRenderer, 'rig');
+    for (const zenbotRenderer of [undefined, 'rig', 'sprite', 'auto']) {
+      const migrated = normalizeCharacterConfig({ figure, zenbotRenderer });
+      assert.equal(migrated.figure, 'zenbot');
+      assert.equal(migrated.zenbotRenderer, zenbotRenderer ?? 'rig');
+    }
+  }
+});
+
+test('seated flap plays its gesture without triggering the kit jump', () => {
+  const { body } = createBody();
+  assert.ok(performMotion(body, 'sit'));
+  body.step(.05);
+  assert.ok(performMotion(body, 'flap'));
+  assert.equal(body.pet.pulse.kind, 'flap');
+  for (let i = 0; i < 100; i++) {
+    body.step(1 / 60);
+    assert.equal(body.pet.mode, 'sit');
   }
 });

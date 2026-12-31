@@ -149,11 +149,65 @@ function assetFile(value, path) {
   return file;
 }
 
+// Shift cool pigment (blue minus red), leaving white highlights and black outlines intact.
+function palette(id, label, accent, shifts) {
+  const filterMatrix = shifts?.flatMap((amount, i) => [
+    Number(i === 0) - amount, Number(i === 1), Number(i === 2) + amount, 0, 0,
+  ]).concat([0, 0, 0, 1, 0]);
+  return Object.freeze({ id: id + '-default', schemeId: id, label, accent, eye: accent, filterMatrix });
+}
+
+export const ZENBOT_SPRITE_SKINS = Object.freeze([
+  palette('aurora', '原版（极光蓝）', '#4D9CFF'),
+  palette('crimson', '绯红 Neon', '#FF2E55', [1.05, -.56, -.65]),
+  palette('claude', '赤陶', '#D97757', [.9, -.2, -.94]),
+  palette('qwen', '紫韵', '#7F69F0', [.42, -.3, -.04]),
+  palette('minimax', '玫红橙', '#D92D7A', [1, -.51, -.34]),
+  palette('harness', '暗夜纯黑', '#555555', [-.44, -1, -1.32]),
+  palette('chatgpt', '银白', '#303030', [.52, -.04, -.4]),
+]);
+
+export function resolveZenbotSpriteSkin(id, manifest) {
+  const skin = ZENBOT_SPRITE_SKINS.find(item => item.id === id || item.schemeId === id);
+  if (!skin) return null;
+  const custom = manifest?.skins?.[skin.schemeId] ?? manifest?.skins?.[skin.id];
+  return { ...skin, ...custom, id: skin.id, schemeId: skin.schemeId };
+}
+
+function normalizeSkins(value) {
+  if (value === undefined) return {};
+  const skins = {};
+  for (const [id, raw] of Object.entries(requiredRecord(value, 'skins'))) {
+    if (!resolveZenbotSpriteSkin(id)) fail('skins', 'unknown palette');
+    const skin = requiredRecord(raw, 'skin');
+    if (skin.dir !== undefined) {
+      requiredString(skin.dir, 'skin.dir');
+      assetFile(skin.dir + '/test.png', 'skin.dir');
+    }
+    if (skin.label !== undefined) requiredString(skin.label, 'skin.label');
+    for (const key of ['accent', 'eye']) if (skin[key] !== undefined) hexColour(skin[key], 'skin.' + key);
+    const m = skin.filterMatrix;
+    if (m !== undefined && (!Array.isArray(m) || m.length !== 20 || !m.every(Number.isFinite))) {
+      fail('skin.filterMatrix', 'requires 20 finite numbers');
+    }
+    skins[id] = skin;
+  }
+  return skins;
+}
+
 function normalizeAsset(value, path) {
   const raw = typeof value === 'string' ? { file: value } : value;
   if (!isRecord(raw)) fail(path, 'must be a PNG filename or an asset object');
   const asset = cloneValue(raw);
-  asset.file = assetFile(raw.file, `${path}.file`);
+  if (raw.frames !== undefined) {
+    if (!Array.isArray(raw.frames) || !raw.frames.length) fail(path, 'frames must be a nonempty array');
+    asset.frames = raw.frames.map(file => assetFile(file, path + '.frames'));
+    asset.fps = 12;
+    asset.loop = /\.(walk|run|dance|sleep|sit)$/.test(path);
+  }
+  if (raw.fps !== undefined) asset.fps = positiveNumber(raw.fps, path + '.fps');
+  if (raw.loop !== undefined && typeof raw.loop !== 'boolean') fail(path, 'loop must be boolean');
+  asset.file = assetFile(raw.file === undefined ? asset.frames?.[0] : raw.file, path + '.file');
   asset.scale = raw.scale == null ? 1 : positiveNumber(raw.scale, `${path}.scale`);
   asset.offsetX = optionalNumber(raw.offsetX, `${path}.offsetX`, 0);
   asset.offsetY = optionalNumber(raw.offsetY, `${path}.offsetY`, 0);
@@ -184,7 +238,7 @@ function filterAvailable(map, files) {
   if (!files) return map;
   const out = {};
   for (const [id, asset] of Object.entries(map)) {
-    if (files.has(asset.file)) out[id] = asset;
+    if (files.has(asset.file) && (!asset.frames || asset.frames.every(file => files.has(file)))) out[id] = asset;
   }
   return out;
 }
@@ -215,7 +269,9 @@ export function validateZenbotManifest(raw, { availableFiles } = {}) {
   if (raw.defaults.eye != null) defaults.eye = hexColour(raw.defaults.eye, 'manifest.defaults.eye');
   manifest.defaults = defaults;
 
+  manifest.skins = normalizeSkins(raw.skins);
   const timing = requiredRecord(raw.timing ?? {}, 'manifest.timing');
+  timing.poseSnapMs = raw.timing?.poseSnapMs === undefined ? 65 : nonNegativeNumber(raw.timing.poseSnapMs, 'timing.poseSnapMs');
   timing.crossfadeMs = raw.timing?.crossfadeMs == null
     ? 140
     : nonNegativeNumber(raw.timing.crossfadeMs, 'manifest.timing.crossfadeMs');
@@ -289,9 +345,11 @@ export function listZenbotAssets(manifest) {
   const groups = [manifest?.expressions, manifest?.motions];
   for (const group of groups) {
     for (const asset of Object.values(group ?? {})) {
-      if (!asset || typeof asset.file !== 'string' || seen.has(asset.file)) continue;
-      seen.add(asset.file);
-      files.push(asset.file);
+      for (const file of [asset?.file, ...(asset?.frames ?? [])]) {
+        if (typeof file !== 'string' || seen.has(file)) continue;
+        seen.add(file);
+        files.push(file);
+      }
     }
   }
   return files;

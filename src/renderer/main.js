@@ -23,7 +23,7 @@ const TERMINAL_LABEL = '终端机器人';
 const TERMINAL_ACCENT = '#6ee7b7';
 const ZENBOT_LABEL = 'zenbot';
 const ZENBOT_ACCENT = '#63d8ff';
-const FIGURE_NAMES = new Set(['zenbot']);
+const FIGURE_NAMES = new Set(['zenbot', 'terminal-bot']);
 const initialFigure = FIGURE_NAMES.has(params.get('figure')) ? params.get('figure') : 'zenbot';
 const requestedBase = params.get('characterBase');
 const XINGYIN_BASE = withTrailingSlash(
@@ -72,6 +72,8 @@ window.pet?.parachuteMeta?.().then(meta => {
 }).catch(() => {});
 window.addEventListener('pagehide', () => {
   flight++;
+  characterVersion++;
+  disposeStaleFigure(zenbotFigure);
   unsubscribeMeta?.();
 }, { once: true });
 
@@ -119,6 +121,7 @@ let update = {
   status: null,
 };
 let latestUpdate = { ...update };
+const mountUpdates = [];
 let bubbleId = 0;
 let bubbleHideTimer = null;
 let transientBubbleTimer = null;
@@ -127,6 +130,7 @@ let previewWordAttempts = 0;
 
 let character = {
   figure: initialFigure,
+  zenbotRenderer: params.get('zenbotRenderer') ?? 'rig',
   skin: params.get('skin') || 'muse',
   label: initialFigure === 'terminal-bot'
     ? TERMINAL_LABEL
@@ -140,6 +144,7 @@ let mountedFigure = 'terminal-bot';
 let xingyinFigure = null;
 let xingyinModule = null;
 let zenbotFigure = null;
+let activeZenbotRenderer = null;
 let motionControls = null;
 let requestedMotion = null;
 let desiredExpression = null;
@@ -308,6 +313,12 @@ function receiveUpdate(next) {
   if (!next || typeof next !== 'object') return;
   latestUpdate = { ...latestUpdate, ...next };
   if (figureReady) applyUpdate(next);
+  else if (body) mountUpdates.push(next);
+}
+
+function finishMount() {
+  figureReady = true;
+  for (const next of mountUpdates.splice(0)) applyUpdate(next);
 }
 
 function positionBubble(layout = null) {
@@ -411,7 +422,11 @@ async function createZenbotRigFor(skin = character.skin) {
     onFailure(error) {
       // Skin changes increment characterVersion but keep the same WebGL instance.
       if (holder.figure && holder.figure === zenbotFigure && body) {
-        console.error('[codex-pet] rig failure; using terminal bot', error);
+        console.error('[codex-pet] rig failure', error);
+        if (character.zenbotRenderer === 'auto') {
+          void mountZenbot(character, { fallback: true });
+          return;
+        }
         useTerminal();
         showTransientBubble('zenbot 加载失败，已回退终端机器人', 'error', 3000);
       }
@@ -424,7 +439,38 @@ async function createZenbotRigFor(skin = character.skin) {
   return bindPhysics(figure);
 }
 
+async function loadZenbotSpriteFactory() {
+  const { createZenbotFigure } = await import('./figures/zenbot.js');
+  return createZenbotFigure;
+}
+
+async function createZenbotSpriteFor(skin) {
+  const create = await loadZenbotSpriteFactory();
+  return bindPhysics(await create({ baseUrl: ZENBOT_BASE, skin, calibration: { ...calibration }, calibrate: CALIBRATE }));
+}
+
+function targetEngine(next) {
+  if (next.zenbotRenderer === 'auto') {
+    return character.zenbotRenderer === 'auto' && activeZenbotRenderer ? activeZenbotRenderer : 'rig';
+  }
+  return next.zenbotRenderer ?? 'rig';
+}
+
+async function createZenbotFor(next) {
+  const engine = targetEngine(next);
+  try {
+    return await (engine === 'sprite' ? createZenbotSpriteFor(next.skin) : createZenbotRigFor(next.skin));
+  } catch (error) {
+    if (engine === 'rig' && next.zenbotRenderer !== 'auto') throw error;
+    console.warn('[codex-pet] unavailable renderer', engine, error);
+    return engine === 'sprite' ? createZenbotRigFor(next.skin) : createZenbotSpriteFor(next.skin);
+  }
+}
+
 function bindPhysics(figure) {
+  // The kit passes its own null skin on mount. Each factory already loaded the selected skin.
+  const setSkin = figure.setSkin.bind(figure);
+  figure.setSkin = id => id != null && setSkin(id);
   const draw = figure.draw.bind(figure);
   figure.draw = (group, face, frame) => {
     const expression = heldExpression();
@@ -433,7 +479,11 @@ function bindPhysics(figure) {
     return draw(group, face, {
       ...frame,
       face: expression ?? frame.face ?? face,
-      interaction: expression && interaction ? { ...interaction, face: expression } : interaction,
+      explicitExpression: expression,
+      interaction: interaction && {
+        ...interaction, face: expression ?? interaction.face,
+        shakeEnergy: interaction.shakeIntensity / (interaction.motion || 1),
+      },
       gaitPhase: body ? body.pet.phase / (Math.PI * 2) : undefined,
       velX: body?.pet.velX,
     });
@@ -450,6 +500,7 @@ function useTerminal({ notify = false } = {}) {
   }
   xingyinFigure = null;
   zenbotFigure = null;
+  activeZenbotRenderer = null;
   character = {
     ...character,
     figure: 'terminal-bot',
@@ -458,7 +509,7 @@ function useTerminal({ notify = false } = {}) {
   };
   applyTheme(TERMINAL_ACCENT, TERMINAL_ACCENT);
   figureReady = true;
-  if (!wasReady) applyUpdate(latestUpdate);
+  if (!wasReady) finishMount();
   if (notify) showTransientBubble(`已换上：${TERMINAL_LABEL}`, 'info', 1200);
 }
 
@@ -511,19 +562,20 @@ async function mountXingyin(next, { notify = false } = {}) {
   }
 }
 
-async function mountZenbot(next, { notify = false } = {}) {
+async function mountZenbot(next, { notify = false, fallback = false } = {}) {
   const version = ++characterVersion;
   figureReady = false;
   try {
-    const figure = await createZenbotRigFor(next.skin);
+    const figure = await (fallback ? createZenbotSpriteFor(next.skin) : createZenbotFor(next));
     if (version !== characterVersion) {
       disposeStaleFigure(figure);
       return false;
     }
 
     zenbotFigure = figure;
+    activeZenbotRenderer = figure.renderer;
     xingyinFigure = null;
-    body.setFigure(figure);
+    body.setFigure(figure); // kit disposes the previous figure before attaching its replacement.
     mountedFigure = 'zenbot';
     figure.setCalibration?.({ ...calibration });
     character = {
@@ -533,8 +585,7 @@ async function mountZenbot(next, { notify = false } = {}) {
       accent: figure.accent ?? next.accent,
     };
     applyFigureTheme(figure);
-    figureReady = true;
-    applyUpdate(latestUpdate);
+    finishMount();
     motionControls?.syncCharacter(character);
     if (notify) showTransientBubble(`已换上：${character.label}`, 'info', 1200);
     return true;
@@ -542,6 +593,7 @@ async function mountZenbot(next, { notify = false } = {}) {
     console.error('[codex-pet] failed to create zenbot; falling back to terminal bot', error);
     if (version !== characterVersion) return false;
     zenbotFigure = null;
+    activeZenbotRenderer = null;
     if (mountedFigure !== 'terminal-bot') {
       body.setFigure(createTerminalBot());
       mountedFigure = 'terminal-bot';
@@ -553,8 +605,7 @@ async function mountZenbot(next, { notify = false } = {}) {
       accent: TERMINAL_ACCENT,
     };
     applyTheme(TERMINAL_ACCENT, TERMINAL_ACCENT);
-    figureReady = true;
-    applyUpdate(latestUpdate);
+    finishMount();
     showTransientBubble('zenbot 加载失败，已回退终端机器人', 'error', 3000);
     return false;
   }
@@ -578,17 +629,17 @@ async function switchCharacter(next) {
       : figure === 'zenbot'
         ? ZENBOT_ACCENT
         : character.accent;
-  const selected = { figure, skin, label, accent };
+  const selected = { figure, skin, label, accent, zenbotRenderer: next.zenbotRenderer ?? character.zenbotRenderer };
 
   if (figure === 'terminal-bot') {
     useTerminal({ notify: true });
     return;
   }
 
-  character = selected;
   applyTheme(accent, accent);
   if (figure === 'zenbot') {
-    if (zenbotFigure && mountedFigure === 'zenbot') {
+    if (zenbotFigure && mountedFigure === 'zenbot' && activeZenbotRenderer === targetEngine(selected)) {
+      character = selected;
       const version = ++characterVersion;
       let switched = true;
       if (skin && skin !== zenbotFigure.skin) {
@@ -597,7 +648,8 @@ async function switchCharacter(next) {
           : false;
         if (version !== characterVersion) return;
       }
-      figureReady = true;
+      finishMount();
+      motionControls?.syncCharacter(character);
       applyFigureTheme(zenbotFigure);
       showTransientBubble(
         switched ? `已换上：${label}` : '切换皮肤失败',
@@ -679,7 +731,7 @@ function createBody(figure) {
     { petG, shadowEl, fxG },
     {
       figure,
-      skin: character.skin,
+      skin: null,
       bounds: () => stage,
       floorAt: (x, y) => floorAt(x, y),
       enter: 'drop',
@@ -769,6 +821,7 @@ function handOff(x, facing, y) {
 }
 
 function renderPet(dt) {
+  if (!figureReady) return;
   restoreKitDrawing();
   if (controls.length && !physics.pressing) {
     const { toss, peek } = controls.shift();
@@ -842,11 +895,11 @@ window.__petPhysics = Object.freeze({
     return structuredClone({
       phase: 'none', active: false, x: body.pet.x, y: body.pet.fy, xf: body.pet.xf, hit: layout.hit,
       ...physicalFrame, pressing: physics.pressing, box: layout.box, mode: body.pet.mode,
-      expression: body.pet.expr, skin: zenbotFigure?.skin, scale: stage.S / 1.18,
+      expression: heldExpression() ?? zenbotFigure?.stats?.expression ?? body.pet.expr, gesture: body.pet.pulse?.kind, skin: zenbotFigure?.skin, scale: stage.S / 1.18,
       parachute: { open: parachuteView.open, badge: chuteTag?.badge ?? '', text: chuteTag?.text ?? '',
         canopyId: chuteCanopy?.id ?? null, canopyLabel: chuteCanopy?.label ?? '', canopies: canopyRegistry.list(),
         providerId: chuteTag?.providerId ?? null, providers: parachuteTags.list() },
-      renderer: zenbotFigure ? 'rig' : mountedFigure, gravity: physics.gravity, stats: zenbotFigure?.stats, stage, areas: displayAreas,
+      renderer: activeZenbotRenderer ?? mountedFigure, gravity: physics.gravity, stats: zenbotFigure?.stats, stage, areas: displayAreas,
     });
   },
   enterPeek,
@@ -983,7 +1036,8 @@ window.pet?.onCharacter((next) => {
     pendingCharacter = next;
     return;
   }
-  const hotSwap = mountedFigure === 'zenbot' && next.figure === 'zenbot' && zenbotFigure;
+  const hotSwap = mountedFigure === 'zenbot' && next.figure === 'zenbot' && zenbotFigure
+    && targetEngine(next) === activeZenbotRenderer;
   if (!hotSwap && (physics.active || physics.pressing)) {
     physics.cancel();
     restoreKitDrawing();
@@ -1005,7 +1059,7 @@ async function initializeCharacter() {
     }
   } else if (initialFigure === 'zenbot') {
     try {
-      figure = await createZenbotRigFor();
+      figure = await createZenbotFor(character);
     } catch (error) {
       initialError = error;
       console.error('[codex-pet] failed to create zenbot; falling back to terminal bot', error);
@@ -1015,6 +1069,7 @@ async function initializeCharacter() {
   if (figure) {
     if (initialFigure === 'zenbot') {
       zenbotFigure = figure;
+      activeZenbotRenderer = figure.renderer;
       xingyinFigure = null;
       mountedFigure = 'zenbot';
     } else {

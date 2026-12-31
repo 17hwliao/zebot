@@ -2,25 +2,19 @@
 
 基线 `4c4c836eaf0fae8bbb1f9c0cece2e8cf46da2e88` · [Issue #1](https://github.com/17hwliao/zebot/issues/1)
 
-下方代码来自移除前的工作区，包含基线之后的交互适配。此文档与精灵原画不进入便携包。
-当前 Zenbot 使用 WebGL 分件 Rig。欢迎页独立使用 `rig/portrait.png`。
+精灵 v2 已恢复。当前实现见 [zenbot.js](../../src/renderer/figures/zenbot.js) 和 [清单校验器](../../src/renderer/characters/zenbot-manifest.js)。下方源码、哈希及测试保留为历史快照。
 
-## 结构与恢复
+默认使用 WebGL 分件 Rig。源码运行可用 `--zenbot-sprite` / `--zenbot-rig` 临时选择，也可通过菜单持久化设置。自动模式优先使用 Rig。便携包默认只含 Rig，打包时传入 `--with-sprite` 可附带精灵清单和原画。欢迎页仍使用 `rig/portrait.png`。
 
-原渲染器遵循 kit/body.js 的 Figure 契约，用两层 SVG image 按绘制基准对齐脚底，动作优先，尾帧保持与交叉淡入均为 140ms。LRU 缓存与预加载配合清单选择动作和表情。
+## Issue #1 完成项
 
-1. 将下方源码、测试还原至对应路径，核对清单与保留的 19 张 expressions、18 张 motions 原画。校验器在 `src/renderer/characters/zenbot-manifest.js`。
-2. 对照基线恢复主进程清单校验、配置迁移、菜单与渲染入口。共享动作选择已迁至 zenbot-rig-motions.js，重新接入时应复用单一实现。
-3. 仅在恢复发行支持时调整 package-filter.mjs 及静态资源映射，回归动作、校准、换肤与无 WebGL 环境，检查便携包中的资源路径。
 
-## 后续优化
-
-- [ ] 待机呼吸、眨眼与口型叠层
-- [ ] 提起、上抛、伞降、着陆映射专属原画
-- [ ] 大姿势改用 65ms 挤压切换，避免重影
-- [ ] 缓存上限从 10 提至 48，空闲预解码
-- [ ] 引入皮肤目录或 SVG 配色滤镜
-- [ ] 支持可选 frames 和 fps，兼容单帧
+- [x] 待机呼吸、眨眼与口型叠层
+- [x] 提起、上抛、伞降、着陆映射专属原画
+- [x] 大姿势改用 65ms 挤压切换，避免重影
+- [x] 缓存上限从 10 提至 48，空闲预解码
+- [x] 引入皮肤目录或 SVG 配色滤镜
+- [x] 支持可选 frames 和 fps，兼容单帧
 
 ## src/renderer/figures/zenbot.js
 

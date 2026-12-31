@@ -24,6 +24,7 @@ import {
   listZenbotRigSkins,
   resolveZenbotRigSkin,
 } from '../renderer/characters/zenbot-rig-manifest.js';
+import { validateZenbotManifest, ZENBOT_SPRITE_SKINS, resolveZenbotSpriteSkin } from '../renderer/characters/zenbot-manifest.js';
 import { VoiceService } from '../voice/index.js';
 import { CompanionService } from './companion-service.js';
 import { normalizePetScale, pocketBounds, pocketSide } from './pocket-layout.js';
@@ -67,6 +68,7 @@ if (PREVIEW_WORD_RAW && !PREVIEW_WORD) {
 const RENDERER_ROOT = path.join(__dirname, '../renderer');
 const CHARACTERS_ROOT = path.join(__dirname, '../../assets/characters');
 const ZENBOT_ROOT = path.join(CHARACTERS_ROOT, 'zenbot');
+const ZENBOT_SPRITE_MANIFEST = path.join(ZENBOT_ROOT, 'manifest.json');
 const ZENBOT_RIG_MANIFEST = path.join(ZENBOT_ROOT, 'rig/manifest.json');
 const ZENBOT_BASE_URL = '/characters/zenbot/';
 const TERMINAL_LABEL = '终端机器人';
@@ -83,7 +85,10 @@ function figureName(value) {
   return normalized === FIGURE_ZENBOT ? normalized : null;
 }
 
-const FIGURE_OVERRIDE = args.has('--zenbot') || args.has('--zenbot-rig')
+function rendererOverride(argv) {
+  return argv.includes('--zenbot-sprite') ? 'sprite' : argv.includes('--zenbot-rig') ? 'rig' : undefined;
+}
+const FIGURE_OVERRIDE = args.has('--zenbot') || rendererOverride(rawArgs)
   ? FIGURE_ZENBOT
   : figureName(argValue('figure')) ?? figureName(process.env.CODEX_PET_FIGURE);
 const PREVIEW_SKIN = argValue('skin')?.trim() || null;
@@ -97,10 +102,10 @@ if (!gotLock) {
     if (commandLine.includes('--chat')) { void openChat(); return; }
     if (!mainWindow || mainWindow.isDestroyed()) return;
     const requested = commandLine.find((argument) => argument.startsWith('--figure='))?.slice('--figure='.length);
-    const figure = commandLine.includes('--zenbot-rig') || commandLine.includes('--zenbot')
+    const figure = rendererOverride(commandLine) || commandLine.includes('--zenbot')
       ? FIGURE_ZENBOT
       : figureName(requested);
-    if (figure) void applyCharacterSelection({ figure }, { persist: false });
+    if (figure) void applyCharacterSelection({ figure, zenbotRenderer: rendererOverride(commandLine) }, { persist: false });
     mainWindow.show();
     mainWindow.focus();
   });
@@ -376,6 +381,30 @@ function createWindow() {
   return win;
 }
 
+let zenbotSpriteCatalog = { valid: false, skins: [] };
+
+async function loadZenbotSpriteCatalog() {
+  try {
+    const manifest = validateZenbotManifest(JSON.parse(await fs.readFile(ZENBOT_SPRITE_MANIFEST, 'utf8')));
+    await fs.access(path.join(ZENBOT_ROOT, manifest.expressions[manifest.defaultExpression].file));
+    const skins = ZENBOT_SPRITE_SKINS.map(item => resolveZenbotSpriteSkin(item.id, manifest));
+    zenbotSpriteCatalog = { valid:true, skins, manifest };
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn('[zenbot] sprite manifest unavailable', error.message);
+  }
+}
+
+function resolveZenbotRenderer(preferred) {
+  if (preferred === 'sprite' && zenbotSpriteCatalog.valid) return 'sprite';
+  if (zenbotRigCatalog.valid) return 'rig';
+  return zenbotSpriteCatalog.valid ? 'sprite' : null;
+}
+
+function currentSkins() {
+  return resolveZenbotRenderer(characterState.zenbotRenderer) === 'sprite'
+    ? zenbotSpriteCatalog.skins : zenbotRigCatalog.skins;
+}
+
 async function loadZenbotRigCatalog() {
   try {
     const raw = JSON.parse(await fs.readFile(ZENBOT_RIG_MANIFEST, 'utf8'));
@@ -393,21 +422,23 @@ async function loadZenbotRigCatalog() {
   } catch (error) {
     zenbotRigCatalog = { valid: false, manifest: null, skins: [] };
     if (error?.code === 'ENOENT') {
-      console.warn('[codex-pet] rig missing; using terminal bot');
+      console.warn('[codex-pet] rig missing; checking sprite availability');
     } else {
       console.error(`[codex-pet] zenbot rig manifest unavailable: ${error?.message ?? error}`);
     }
   }
 }
 
-function characterFrom(figure, skin, calibration) {
+function characterFrom(figure, skin, calibration, preferred) {
   const normalizedCalibration = normalizeCalibration(calibration);
-  if (figure === FIGURE_ZENBOT && zenbotRigCatalog.valid) {
-    const resolvedSkin = resolveZenbotRigSkin(skin, zenbotRigCatalog.manifest);
+  const renderer = resolveZenbotRenderer(preferred);
+  if (figure === FIGURE_ZENBOT && renderer) {
+    const resolvedSkin = renderer === 'rig' ? resolveZenbotRigSkin(skin, zenbotRigCatalog.manifest)
+      : resolveZenbotSpriteSkin(skin, zenbotSpriteCatalog.manifest) ?? zenbotSpriteCatalog.skins[0];
     return {
       figure: FIGURE_ZENBOT,
       skin: resolvedSkin?.id ?? normalizeCharacterConfig({ skin }).skin,
-      zenbotRenderer: 'rig',
+      zenbotRenderer: preferred === 'auto' ? 'auto' : renderer,
       label: resolvedSkin ? `zenbot · ${resolvedSkin.label}` : 'zenbot',
       accent: resolvedSkin?.accent ?? '#63d8ff',
       calibration: normalizedCalibration,
@@ -426,12 +457,8 @@ function characterFrom(figure, skin, calibration) {
 function initialCharacter() {
   const stored = normalizeCharacterConfig(config.character);
   let figure = FIGURE_OVERRIDE ?? stored.figure;
-  if (figure === FIGURE_ZENBOT && !zenbotRigCatalog.valid) {
-    console.warn('[codex-pet] zenbot requested but unavailable; starting terminal bot');
-    figure = FIGURE_TERMINAL;
-  }
   const requestedSkin = PREVIEW_SKIN ?? stored.skins?.[figure] ?? stored.skin;
-  const character = characterFrom(figure, requestedSkin, stored.calibration);
+  const character = characterFrom(figure, requestedSkin, stored.calibration, rendererOverride(rawArgs) ?? stored.zenbotRenderer);
   if (PREVIEW_SKIN) {
     console.log(`[codex-pet] preview skin: ${character.skin} (not persisted)`);
   }
@@ -462,9 +489,13 @@ function menuState(surface) {
     visible: mainWindow?.isVisible() ?? false,
     figure: characterState.figure,
     skin: characterState.skin,
-    skins: characterState.figure === FIGURE_ZENBOT && zenbotRigCatalog.valid ? zenbotRigCatalog.skins : [],
-    manifestReady: characterState.figure === FIGURE_ZENBOT && zenbotRigCatalog.valid,
-    zenbotAvailable: zenbotRigCatalog.valid,
+    skins: currentSkins(),
+    manifestReady: Boolean(resolveZenbotRenderer()),
+    zenbotAvailable: Boolean(resolveZenbotRenderer()),
+    zenbotRenderer: characterState.zenbotRenderer,
+    zenbotRigAvailable: zenbotRigCatalog.valid,
+    zenbotSpriteAvailable: zenbotSpriteCatalog.valid,
+    onSelectZenbotRenderer: zenbotRenderer => void applyCharacterSelection({ figure: FIGURE_ZENBOT, zenbotRenderer }),
     displays: displays.map((display, index) => ({
       id: display.id,
       label: `显示器 ${index + 1}${display.id === primaryId ? '（主）' : ''}`,
@@ -627,10 +658,10 @@ function setPetGravity(value) {
 async function applyPetControl(input) {
   const control = normalizePetControlInput(input);
   if (!control) throw new Error('桌宠设置无效');
-  const { skin, gravity, scale, peek, toss } = control;
-  if (skin) {
-    const result = await applyCharacterSelection({ figure: FIGURE_ZENBOT, skin });
-    if (!result.ok) throw new Error('桌宠换肤失败');
+  const { renderer, skin, gravity, scale, peek, toss } = control;
+  if (skin || renderer) {
+    const result = await applyCharacterSelection({ figure: FIGURE_ZENBOT, skin, zenbotRenderer: renderer });
+    if (!result.ok) throw new Error('桌宠渲染器或配色不可用');
   }
   if (gravity !== undefined) await setPetGravity(gravity);
   if (scale !== undefined) await setPetScale({ scale });
@@ -915,11 +946,13 @@ function applyCharacterSelection(patch = {}, { persist = true } = {}) {
       if (figure !== FIGURE_ZENBOT) {
         throw new Error(`unknown figure "${figure}"`);
       }
-      if (!zenbotRigCatalog.valid) {
-        throw new Error('zenbot rig manifest is not available');
+      const preferred = patch.zenbotRenderer ?? previous.zenbotRenderer;
+      if (!['rig','sprite','auto'].includes(preferred) || !resolveZenbotRenderer(preferred) ||
+          (patch.zenbotRenderer && preferred !== 'auto' && resolveZenbotRenderer(preferred) !== preferred)) {
+        throw new Error('requested renderer is unavailable');
       }
       const skin = typeof patch.skin === 'string' ? patch.skin : previous.skin;
-      const next = characterFrom(figure, skin, previous.calibration);
+      const next = characterFrom(figure, skin, previous.calibration, preferred);
 
       if (persist) {
         const nextSkins = {
@@ -954,7 +987,7 @@ function applyCharacterSelection(patch = {}, { persist = true } = {}) {
 }
 
 function cycleSkin() {
-  const skins = zenbotRigCatalog.valid ? zenbotRigCatalog.skins : [];
+  const skins = currentSkins();
   if (!skins.length) return;
   const index = skins.findIndex((skin) => skin.id === characterState.skin);
   const next = skins[(index + 1) % skins.length];
@@ -1015,12 +1048,13 @@ async function boot() {
     await persistConfig(config).catch(() => console.warn('[codex-pet] 无法保存首次相识日期'));
   }
   if (VOICE) config.voice.enabled = true;
-  await loadZenbotRigCatalog();
+  await Promise.all([loadZenbotRigCatalog(), loadZenbotSpriteCatalog()]);
   characterState = initialCharacter();
 
   server = await startStaticServer(RENDERER_ROOT, {
     mounts: {
       '/characters/zenbot/rig/': path.join(ZENBOT_ROOT, 'rig'),
+      '/characters/zenbot/': ZENBOT_ROOT,
     },
   });
   mainWindow = createWindow();
@@ -1092,7 +1126,7 @@ async function boot() {
   ipcMain.handle('pet:select-character', (event, patch) => {
     if (!fromPetWindow(event)) throw new Error('无权切换人物');
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false };
-    return applyCharacterSelection({ figure: patch.figure, skin: patch.skin });
+    return applyCharacterSelection({ figure: patch.figure, skin: patch.skin, zenbotRenderer: patch.zenbotRenderer });
   });
   ipcMain.handle('pet:save-calibration', async (event, calibration) => {
     if (!fromPetWindow(event)) throw new Error('无权修改人物校准');
@@ -1110,6 +1144,7 @@ async function boot() {
   url.searchParams.set('skin', characterState.skin);
   url.searchParams.set('petGravity', String(config.window.petGravity));
   url.searchParams.set('characterBase', ZENBOT_BASE_URL);
+  url.searchParams.set('zenbotRenderer', characterState.zenbotRenderer);
   url.searchParams.set('calibrate', CALIBRATE ? '1' : '0');
   url.searchParams.set('calibration', JSON.stringify(characterState.calibration));
   url.searchParams.set('petScale', String(config.window.petScale));

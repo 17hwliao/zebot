@@ -52,3 +52,13 @@ test('text-only action, expression and control directives produce readable recei
   assert.match(summarizePetResults([toss]), /猫耳/);
   assert.match(summarizePetResults([{expression:'shy'}]), /害羞/);
 });
+
+test('pet_control accepts only supported explicit renderer selections', () => {
+  assert.deepEqual(petControlToolSchema().properties.renderer.enum, ['rig', 'sprite']);
+  for (const renderer of ['rig', 'sprite']) {
+    assert.deepEqual(normalizePetControlInput({ renderer, skin: 'crimson' }), { renderer, skin: 'crimson' });
+    assert.deepEqual(parsePetDirective('control:renderer=' + renderer), { control: { renderer } });
+  }
+  assert.equal(normalizePetControlInput({ renderer: 'auto' }), null);
+  assert.equal(parsePetDirective('control:renderer=other'), null);
+});

@@ -308,6 +308,8 @@ function mergePose(base, gesture) {
   else if (base.gaze) out.gaze = { ...base.gaze };
   out.hints = { ...base.hints, ...gesture.hints };
   out.alpha = { ...base.alpha, ...gesture.alpha };
+  out.z = gesture.z ?? base.z;
+  out.tint = gesture.tint ?? base.tint;
   return out;
 }
 
@@ -473,7 +475,7 @@ function applyJump(target, elapsed, hop = false) {
   addDeformer(target, 'hair_back', { a: -2.1 * air + 1.2 * land });
   addDeformer(target, 'skirt', { a: -1.7 * air + 1.8 * land });
   addDeformer(target, 'leg_l', { a: 9 * crouch - 5 * air, ty: -2.5 * air });
-  addDeformer(target, 'leg_r', { a: -9 * crouch + 5 * air, ty: -2.5 * air });
+  addDeformer(target, 'leg_r', { a: -9 * crouch + 5 * air, ty: -(hop ? 4 : 6) * air });
 }
 
 function applyLook(target, elapsed) {
@@ -481,9 +483,9 @@ function applyLook(target, elapsed) {
   const turnIn = smoothstep(0, 0.25, p);
   const settle = smoothstep(1.8 / 2.7, 1, p);
   const hold = turnIn * (1 - settle);
-  const side = elapsed < 0.9 ? -1 : elapsed < 1.8 ? 1 : 0.35;
+  const side = -1 + 2 * smoothstep(.76, 1.06, elapsed) - .65 * smoothstep(1.68, 1.96, elapsed);
   const glance = hold * side;
-  addDeformer(target, 'body', { a: 0.7 * glance });
+  addDeformer(target, 'body', { a: .9 * glance, ty: -1.8 * hold * Math.abs(side) });
   addDeformer(target, 'chest', { a: 1.2 * glance, tx: 0.6 * glance });
   addDeformer(target, 'head', {
     a: 2.4 * glance,
@@ -501,21 +503,32 @@ function applyLook(target, elapsed) {
   };
 }
 
+// Shared timing curves keep the whole-image and articulated turns in phase.
+export function turnPose(p) {
+  const wind = bell(p / .22);
+  const stride = bell((p - .22) / .52);
+  const rebound = bell((p - .74) / .26) * (1 - .45 * smoothstep(.74, 1, p));
+  return { wind, stride, rebound, sx: 1 - .52 * stride + .06 * rebound,
+    ty: 1.8 * wind - 2.4 * stride + .8 * rebound, sy: 1 - .03 * wind,
+    a: 1.6 * wind - 4 * stride + 2 * rebound, tx: -wind + 3 * stride - rebound };
+}
+
 function applyTurn(target, elapsed) {
-  const p = clamp(elapsed / 0.4, 0, 1);
-  const turn = bell(clamp((p - 0.05) / 0.55, 0, 1)) * (1 - smoothstep(0.72, 1, p));
-  addDeformer(target, 'body', {
-    a: -3.5 * turn,
-    sx: 1 - 0.56 * turn,
-    tx: 1.5 * turn,
-  });
-  addDeformer(target, 'chest', { a: 2.2 * turn, sx: 1 - 0.08 * turn });
-  addDeformer(target, 'head', { a: 4.5 * turn, tx: 3 * turn });
-  addDeformer(target, 'arm_l', { a: 4 * turn });
-  addDeformer(target, 'arm_r', { a: -4 * turn });
-  addDeformer(target, 'hair_back', { a: 3.1 * turn });
-  addDeformer(target, 'skirt', { a: 3.4 * turn });
-  target.hints.turn = turn;
+  const p = clamp(elapsed / .4, 0, 1);
+  const { wind, stride, rebound, ...body } = turnPose(p);
+  const lead = bell((p - .14) / .52) - .25 * rebound;
+  const trail = bell((p - .34) / .52) - .22 * rebound;
+  addDeformer(target, 'body', body);
+  addDeformer(target, 'chest', { a: 3 * stride, sx: 1 - .08 * stride });
+  addDeformer(target, 'head', { a: 5 * lead - wind, tx: 4 * lead });
+  for (const [side, sign] of [['l', 1], ['r', -1]]) {
+    addDeformer(target, 'arm_' + side, { a: sign * (12 * stride - 4 * wind), tx: sign * 2 * stride });
+    addDeformer(target, 'leg_' + side, { a: sign * 7 * stride, ty: -2 * bell((p - .25 + sign * .08) / .48) });
+  }
+  addDeformer(target, 'hair_back', { a: 3.8 * trail, tx: -4 * trail });
+  addDeformer(target, 'skirt', { a: 4 * trail, tx: -2 * trail });
+  target.gaze = { x: 4 * lead, y: -stride, weight: Math.abs(lead) };
+  target.hints.turn = stride;
 }
 
 function applyNod(target, elapsed) {
@@ -525,7 +538,7 @@ function applyNod(target, elapsed) {
   const dip = Math.abs(Math.sin(TAU * q)) * ramp;
   addDeformer(target, 'body', { ty: 0.8 * dip });
   addDeformer(target, 'chest', { a: 2.1 * dip, ty: 0.9 * dip });
-  addDeformer(target, 'head', { a: 4.8 * dip, ty: 3.6 * dip });
+  addDeformer(target, 'head', { a: 5.6 * dip - 1.2 * bell((p - .62) / .38), ty: 3.6 * dip });
   addDeformer(target, 'hair_back', { a: -1.6 * dip, ty: 1.1 * dip });
   addDeformer(target, 'arm_l', { a: 0.8 * dip });
   addDeformer(target, 'arm_r', { a: -0.8 * dip });
@@ -542,27 +555,54 @@ function applyShake(target, elapsed) {
   addDeformer(target, 'head', { a: 4.2 * wiggle, tx: 3.2 * wiggle });
   addDeformer(target, 'arm_l', { a: -2.2 * wiggle });
   addDeformer(target, 'arm_r', { a: -2.2 * wiggle });
-  addDeformer(target, 'hair_back', { a: -2.8 * wiggle });
+  addDeformer(target, 'hair_back', { a: -3.2 * wiggle, tx: -1.1 * wiggle });
   addDeformer(target, 'skirt', { a: 2.7 * wiggle });
 }
 
+function signedWidth(x) {
+  return (x < 0 ? -1 : 1) * clamp(Math.abs(x), .08, 4);
+}
+
+export function spinPose(p) {
+  const u = smoothstep(.14, .82, p);
+  const angle = TAU * u;
+  const wind = bell(p / .14), land = bell((p - .82) / .18);
+  const lift = Math.sin(Math.PI * u);
+  return { u, angle, lift, sx: signedWidth(Math.cos(angle)),
+    ty: 3.2 * wind - 10 * lift + 2 * land, sy: 1 - .06 * wind - .05 * land,
+    a: 3 * Math.sin(angle) - 2 * wind + land };
+}
+
 function applySpin(target, elapsed) {
-  const p = clamp(elapsed / 0.8, 0, 1);
-  const spin = smoothstep(0.12 / 0.8, 0.64 / 0.8, p);
-  const envelope = smoothstep(0, 0.12, p) * (1 - smoothstep(0.64, 1, p));
-  const angle = TAU * spin;
-  addDeformer(target, 'body', {
-    a: 2.5 * Math.sin(angle) * envelope,
-    sx: 1 - 0.82 * envelope * (1 - Math.cos(angle)) / 2,
-    ty: -2 * Math.sin(Math.PI * spin) * envelope,
-  });
-  addDeformer(target, 'chest', { a: -1.6 * Math.sin(angle) * envelope });
-  addDeformer(target, 'head', { a: 3 * Math.sin(angle + 0.5) * envelope, tx: 2.2 * Math.sin(angle) * envelope });
-  addDeformer(target, 'arm_l', { a: 10 * envelope + 4 * Math.sin(angle) * envelope });
-  addDeformer(target, 'arm_r', { a: -10 * envelope - 4 * Math.sin(angle) * envelope });
-  addDeformer(target, 'hair_back', { a: 3.4 * Math.sin(angle - 0.6) * envelope });
-  addDeformer(target, 'skirt', { a: -3.8 * Math.sin(angle - 0.75) * envelope });
-  target.hints.spin = spin;
+  const p = clamp(elapsed / .8, 0, 1);
+  const { u, angle, lift, ...body } = spinPose(p);
+  const sweep = Math.sin(angle);
+  addDeformer(target, 'body', body);
+  addDeformer(target, 'chest', { a: -2 * sweep });
+  addDeformer(target, 'head', { a: 4 * sweep, tx: 3 * sweep });
+  const arms = 36 * lift - 6 * bell(p / .14);
+  addDeformer(target, 'arm_l', { a: arms + 5 * sweep });
+  addDeformer(target, 'arm_r', { a: -arms + 5 * sweep });
+  const tail = lift + .3 * bell((p - .82) / .18);
+  addDeformer(target, 'hair_back', { a: 3.9 * Math.sin(angle - .65) * tail, tx: -5 * sweep, ty: -4 * tail });
+  addDeformer(target, 'skirt', { a: -4 * Math.sin(angle - .8) * tail, sy: 1 - .06 * tail });
+  if (body.sx < 0) {
+    // Keep background silhouette layers behind the painted face/body so the
+    // mirrored half of the 360° twirl swaps limb depth cleanly without occluding artwork.
+    target.z = {
+      arm_r: 52,
+      hand_r: 56,
+      arm_l: 48,
+      hand_l: 51,
+      leg_r: 21,
+      shoe_r: 23,
+      leg_l: 19,
+      shoe_l: 20,
+    };
+    const shade = [0.84, 0.9, 0.99, 0.16 * Math.max(0, -Math.cos(angle))];
+    target.tint = Object.fromEntries(ZENBOT_PART_IDS.map(id => [id, shade]));
+  }
+  target.hints.spin = u;
 }
 
 function lastingProgress(elapsed, seconds) {
@@ -652,7 +692,7 @@ function applyDizzy(target, elapsed) {
   const amplitude = attack * release;
   const wobble = Math.sin(elapsed * 4.8);
   const cross = Math.cos(elapsed * 4.8);
-  addDeformer(target, 'body', { a: 4.8 * wobble * amplitude, tx: 1.2 * cross * amplitude });
+  addDeformer(target, 'body', { a: 4.8 * wobble * amplitude, ty: 2 * amplitude * cross, tx: 1.2 * cross * amplitude });
   addDeformer(target, 'chest', { a: -3.7 * wobble * amplitude, tx: 1.5 * cross * amplitude });
   addDeformer(target, 'head', { a: -5.2 * wobble * amplitude, tx: 3.2 * cross * amplitude, ty: 1.2 * amplitude });
   addDeformer(target, 'arm_l', { a: 12 * amplitude + 2 * wobble * amplitude });
@@ -706,14 +746,15 @@ function applyDance(target, elapsed, options) {
   const phase = TAU * (phaseOffset + 1.1 * elapsed);
   const s = Math.sin(phase);
   const c = Math.cos(phase);
-  addDeformer(target, 'body', { a: 4.8 * s * amplitude, tx: 2.2 * Math.sin(phase * 0.5) * amplitude, ty: -1.4 * Math.abs(s) * amplitude });
-  addDeformer(target, 'chest', { a: -2.5 * s * amplitude, tx: 1.1 * c * amplitude });
-  addDeformer(target, 'head', { a: 3.1 * Math.sin(phase + 0.4) * amplitude, ty: 0.8 * Math.abs(c) * amplitude });
-  addDeformer(target, 'arm_l', { a: (14 + 18 * c) * amplitude });
-  addDeformer(target, 'arm_r', { a: (-14 + 18 * c) * amplitude });
-  addDeformer(target, 'hair_back', { a: 3.2 * Math.sin(phase - 0.5) * amplitude });
-  addDeformer(target, 'skirt', { a: -3.7 * Math.sin(phase - 0.65) * amplitude });
-  addDeformer(target, 'leg_l', { a: -18 * s * amplitude, ty: -2.3 * Math.max(0, c) * amplitude });
+  const beat = Math.sin(phase * 2) * amplitude;
+  addDeformer(target, 'body', { a: 1.4 * beat + 4.8 * s * amplitude, tx: 2.2 * Math.sin(phase * 0.5) * amplitude, ty: -1.4 * Math.abs(s) * amplitude });
+  addDeformer(target, 'chest', { a: -2 * beat - 2.5 * s * amplitude, tx: 1.1 * c * amplitude });
+  addDeformer(target, 'head', { a: .9 * beat + 3.1 * Math.sin(phase + 0.4) * amplitude, ty: 0.8 * Math.abs(c) * amplitude });
+  addDeformer(target, 'arm_l', { a: 7 * beat + (14 + 18 * c) * amplitude });
+  addDeformer(target, 'arm_r', { a: -7 * beat + (-14 + 18 * c) * amplitude });
+  addDeformer(target, 'hair_back', { ty: beat, a: 3.2 * Math.sin(phase - 0.5) * amplitude });
+  addDeformer(target, 'skirt', { tx: beat, a: -3.7 * Math.sin(phase - 0.65) * amplitude });
+  addDeformer(target, 'leg_l', { tx: 2 * beat, a: -18 * s * amplitude, ty: -2.3 * Math.max(0, c) * amplitude });
   addDeformer(target, 'leg_r', { a: 18 * s * amplitude, ty: -2.3 * Math.max(0, -c) * amplitude });
   return { phase: wrap(phaseOffset + 1.1 * elapsed, 1), phaseRadians: wrap(phase, TAU), cadence: 1.1, step: s >= 0 ? 0 : 1 };
 }
@@ -721,7 +762,7 @@ function applyDance(target, elapsed, options) {
 function applyWave(target, elapsed) {
   const raise = smoothstep(0, 0.18, elapsed) * (1 - smoothstep(1.2, 1.7, elapsed));
   const wave = Math.sin((elapsed - 0.18) * TAU * 2.35) * raise;
-  addDeformer(target, 'body', { a: 1.2 * raise, ty: -0.8 * raise });
+  addDeformer(target, 'body', { a: 2.4 * raise + wave, ty: -1.4 * raise, tx: 1.3 * wave });
   addDeformer(target, 'chest', { a: -1.1 * raise, tx: 0.8 * raise });
   addDeformer(target, 'head', { a: 2.4 * raise, tx: 1.8 * raise });
   addDeformer(target, 'arm_r', { a: -112 * raise + 12 * wave, tx: 2.5 * raise });
@@ -731,7 +772,8 @@ function applyWave(target, elapsed) {
 }
 
 function applyBow(target, elapsed) {
-  const bend = smoothstep(0, 0.22, elapsed) * (1 - smoothstep(0.8, 1.7, elapsed));
+  const bend = smoothstep(0, .32, elapsed) * (1 - smoothstep(.94, 1.65, elapsed));
+  target.gaze = { x: 0, y: -3, weight: bell((elapsed - 1.2) / .5) };
   addDeformer(target, 'body', { a: 5 * bend, ty: 0.8 * bend });
   addDeformer(target, 'chest', { a: 21 * bend });
   addDeformer(target, 'head', { a: 8 * bend, ty: 1.5 * bend });
@@ -747,7 +789,7 @@ function applyShiver(target, elapsed) {
   const counter = Math.sin(elapsed * 57 + 0.9);
   addDeformer(target, 'body', { tx: 1.1 * vibration * amplitude });
   addDeformer(target, 'chest', { a: 1.8 * vibration * amplitude, tx: 0.7 * counter * amplitude });
-  addDeformer(target, 'head', { a: 2.4 * vibration * amplitude, tx: 1.4 * counter * amplitude });
+  addDeformer(target, 'head', { a: 2.4 * vibration * amplitude, ty: .9 * amplitude, tx: 1.4 * counter * amplitude });
   addDeformer(target, 'arm_l', { a: 7 * amplitude + 2.2 * counter * amplitude });
   addDeformer(target, 'arm_r', { a: -7 * amplitude - 2.2 * counter * amplitude });
   addDeformer(target, 'hair_back', { a: 2.1 * counter * amplitude });
@@ -764,7 +806,7 @@ function applyFlap(target, elapsed) {
   const flutter = Math.sin(elapsed * TAU * 4.5);
   addDeformer(target, 'body', { ty: 4 * crouch - 23 * air + 2 * settle, sy: 1 - 0.1 * crouch - 0.06 * settle + 0.02 * air });
   addDeformer(target, 'chest', { a: 1.8 * air, ty: -0.8 * air });
-  addDeformer(target, 'head', { a: -2.2 * air, ty: 0.7 * air });
+  addDeformer(target, 'head', { a: -2.2 * air, ty: (.7 + flutter) * air });
   addDeformer(target, 'arm_l', { a: (52 + 30 * flutter) * air });
   addDeformer(target, 'arm_r', { a: (-52 - 30 * flutter) * air });
   addDeformer(target, 'hair_back', { a: -3.2 * air });
@@ -948,7 +990,7 @@ function applySeatedContinuity(target, frame, options, context, time) {
   addDeformer(target, 'sit_full', { ty: 0.7 * breathe, sy: 1 + 0.004 * Math.max(0, breathe) });
 }
 
-function finalizeDeformers(target) {
+function finalizeDeformers(target, spinning) {
   const result = {};
   for (const id of ZENBOT_RIG_DEFORMER_IDS) {
     const item = target.deformers[id];
@@ -956,7 +998,7 @@ function finalizeDeformers(target) {
       a: clean(item.a),
       tx: clean(item.tx),
       ty: clean(item.ty),
-      sx: clean(clamp(item.sx, 0.05, 4)),
+      sx: clean(spinning && (id === 'body' || id === 'sit_full') ? signedWidth(item.sx) : clamp(item.sx, .05, 4)),
       sy: clean(clamp(item.sy, 0.05, 4)),
     };
   }
@@ -1026,6 +1068,18 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
       sy: 1 + (gBody.sy - 1) * sitFullWeight,
     });
   }
+  const turning = safeOptions.turn || (safeOptions.previousFacing != null && safeFrame.facing != null &&
+    normalizedFacing(safeOptions.previousFacing) !== normalizedFacing(safeFrame.facing));
+  if (sitFullWeight > .01 && (turning || resolved.baseId === 'turn')) {
+    const overlay = pose();
+    applyTurn(overlay, safeOptions.turnElapsed ?? safeOptions.motionT ?? safeFrame.motionT ?? .18);
+    addDeformer(active, 'sit_full', scaledCopy(overlay.deformers.body, sitFullWeight));
+    active.gaze = overlay.gaze;
+    active.hints.turn = overlay.hints.turn;
+  }
+  if (sitFullWeight && safeFrame.talk > 0) {
+    addDeformer(active, 'sit_full', { ty: -1.2 * sitFullWeight * Math.sin(t * 16) * clamp(safeFrame.talk, 0, 1) });
+  }
   const breath = applyIdleBreath(active, t, safeOptions, context);
 
   if (resolved.id === 'walk' || resolved.id === 'run') {
@@ -1050,7 +1104,7 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
     Object.assign(d.skirt, { a: p.skirtSway ?? 0, ty: p.skirtY ?? 0 });
     if (interaction.kind === 'peek') active.gaze = { x: p.gazeX, y: p.gazeY, weight: 1 };
   }
-  const deformers = finalizeDeformers(active);
+  const deformers = finalizeDeformers(active, resolved.gestureId === 'spin');
   const alpha = {};
   for (const [id, value] of Object.entries(active.alpha ?? {})) {
     if (Number.isFinite(Number(value))) alpha[id] = clamp(Number(value), 0, 1);
@@ -1103,6 +1157,7 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
   return {
     schemaVersion: MOTION_SCHEMA_VERSION,
     time: clean(t),
+    ...(active.z && { z: active.z, tint: active.tint }),
     motion: {
       id: resolved.id,
       gestureId: resolved.gestureId,
