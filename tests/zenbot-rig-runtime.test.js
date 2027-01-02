@@ -480,6 +480,8 @@ test('factory mounts on a mock WebGL surface, draws, and reports unrecoverable c
   figure.draw(petG, 'happy', { ...frame, t: 0.1, face: 'happy' });
   figure.draw(petG, 'happy', { ...frame, t: 0.25, face: 'happy' });
   figure.draw(petG, 'happy', { ...frame, t: 0.4, face: 'happy' });
+  figure.draw(petG, 'neutral', { ...frame, t:.5, gesture:{kind:'spin',k:.48} });
+  assert.ok(figure.stats.sx < -.9 && figure.stats.turnZ === 52 && figure.stats.shade > .1);
   assert.ok(figure.stats.draws >= 4);
   assert.ok(figure.stats.cachedTextures >= figure.stats.parts);
 
@@ -590,6 +592,43 @@ test('seated pose swaps the whole rig for the dedicated sitting drawing', () => 
   const sole = rig.point('sit_full', states, 140, 256);
   assert.ok(Math.abs(sole[1] - 256) < 2, 'sitting drawing keeps its feet on the floor');
   rig.dispose();
+});
+
+test('selecting the current Rig skin cancels a different skin still loading', async () => {
+  const manifest = JSON.parse(readFileSync(new URL('../assets/characters/zenbot/rig/manifest.json', import.meta.url)));
+  const { document } = createMockGlDocument();
+  const figure = await createZenbotRigFigure({ document, manifest, loadReferenceManifest:false });
+  const original = figure.skin;
+  const stale = figure.setSkin('crimson-default');
+  assert.equal(await figure.setSkin(original), true);
+  assert.equal(await stale, false);
+  assert.equal(figure.skin,original);
+  figure.dispose();
+});
+
+test('renderer exposes articulated seated gestures, facial expressions and smooth return to rest', async () => {
+  const manifest = JSON.parse(readFileSync(new URL('../assets/characters/zenbot/rig/manifest.json', import.meta.url)));
+  const { document } = createMockGlDocument();
+  const figure = await createZenbotRigFigure({ document, manifest, loadReferenceManifest:false });
+  const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  const draw = (t, face, gesture) => {
+    figure.draw(group, face, {t, mode:'sit', sit:1, modeT:2, gesture});
+    return figure.stats;
+  };
+  assert.equal(draw(1,'content').sitAlpha,1);
+  for (const kind of ['wave','nod','shake','bow','flap','shiver']) {
+    const stats = draw(2,'content',{kind,k:.375});
+    assert.ok(stats.seatedArticulated && stats.seated);
+    assert.deepEqual([stats.sitAlpha,stats.armAlpha,stats.faceAlpha],[0,1,1]);
+    assert.ok(stats.bodyY > 25 && stats.legY === -36);
+    if (kind === 'shake') assert.ok(stats.headX < -7 && stats.headA < -9);
+    if (kind === 'wave') assert.ok(stats.armR < -90);
+  }
+  assert.equal(draw(3,'shy').seatedArticulated,true);
+  const returning = draw(3.06,'neutral');
+  assert.ok(returning.sitAlpha > 0 && returning.sitAlpha < 1);
+  assert.equal(draw(3.2,'content').sitAlpha,1);
+  figure.dispose();
 });
 
 test('hair crown follows the head exactly while only lower lengths sway', () => {

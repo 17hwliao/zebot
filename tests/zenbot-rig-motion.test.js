@@ -42,10 +42,31 @@ function assertFiniteState(label, state) {
     for (const [field, value] of Object.entries(item)) {
       assert.equal(Number.isFinite(value), true, `${label}.${id}.${field}`);
     }
-    assert.ok(item.sx > 0 && item.sx <= 4, `${label}.${id}.sx`);
+    const signed = label === 'spin' && ['body', 'sit_full'].includes(id);
+    assert.ok((signed ? Math.abs(item.sx) >= .08 : item.sx >= .05) && Math.abs(item.sx) <= 4, label + '.' + id);
     assert.ok(item.sy > 0 && item.sy <= 4, `${label}.${id}.sy`);
   }
 }
+
+test('turn winds up, leads with the head, then rebounds on either base', () => {
+  const turn = motionT => evaluateZenbotRig({mode:'idle'}, 0, {turn:true, motionT}).deformers;
+  assert.ok(turn(.044).body.sy < .99);
+  assert.ok(turn(.12).head.tx > Math.abs(turn(.12).hair_back.tx));
+  assert.ok(turn(.35).body.sx > 1);
+  const seat = evaluateZenbotRig({mode:'sit', modeT:2, facing:-1}, 2, {previousFacing:1, turnElapsed:.19});
+  assert.ok(seat.deformers.sit_full.sx < .6 && seat.alpha.sit_full === 1);
+});
+
+test('spin crosses the back with signed widths, depth and tint on both bases', () => {
+  for (const mode of ['idle','sit']) {
+    const frames = Array.from({length:101}, (_,i) => evaluateZenbotRig({mode,modeT:2,gesture:{kind:'spin',k:i/100}},2));
+    const widths = frames.map(f => f.deformers[mode === 'sit' ? 'sit_full' : 'body'].sx);
+    assert.ok(widths.every(x => Math.abs(x) >= .08));
+    assert.ok(widths[0] > .9 && widths[48] < -.9 && widths[100] > .9);
+    assert.ok(frames[48].z.arm_r > frames[48].z.arm_l && frames[48].z.hair_back === undefined && frames[48].tint.hair_back[3] > .1);
+    assert.equal(frames[100].z, undefined);
+  }
+});
 
 function closeStates(actual, expected, epsilon = 1e-4) {
   for (const id of ZENBOT_RIG_DEFORMER_IDS) {
@@ -405,6 +426,8 @@ test('sitting-to-standing continuity uses the kit sit amount instead of snapping
   assert.ok(Math.abs(stand.deformers.leg_l.a - sit.deformers.leg_l.a) < 0.3);
   assert.ok(Math.abs(stand.deformers.leg_r.a - sit.deformers.leg_r.a) < 0.3);
   assert.ok(stand.deformers.body.ty > 7);
+  assert.equal(stand.alpha.sit_full, 0);
+  assert.equal(stand.alpha.arm_r, 1);
 });
 
 test('sit lowers the hips and swaps in the full sitting drawing instead of stretching the skirt', () => {
@@ -423,24 +446,50 @@ test('sit lowers the hips and swaps in the full sitting drawing instead of stret
   assert.equal(state.deformers.leg_r.a, 0, 'legs no longer splay outward');
 });
 
-test('gestures triggered while seated still animate the sit_full deformer', () => {
-  const calm = evaluateZenbotRig({ mode: 'sit', modeT: 2, sit: 1 }, 2);
-  const nodding = evaluateZenbotRig({
-    mode: 'sit',
-    modeT: 2,
-    sit: 1,
-    gesture: { kind: 'nod', k: 0.25 },
-  }, 2);
-  const shaking = evaluateZenbotRig({
-    mode: 'sit',
-    modeT: 2,
-    sit: 1,
-    gesture: { kind: 'shake', k: 0.25 },
-  }, 2);
-  assert.ok(nodding.alpha.sit_full > 0.99);
-  assert.ok(Math.abs(nodding.deformers.sit_full.a - calm.deformers.sit_full.a) > 1);
-  assert.ok(Math.abs(nodding.deformers.sit_full.ty - calm.deformers.sit_full.ty) > 1);
-  assert.ok(Math.abs(shaking.deformers.sit_full.tx - calm.deformers.sit_full.tx) > 0.5);
+test('shake turns the head twice with perspective, gaze and delayed hair', () => {
+  for (const [k, sign] of [[.125,1],[.375,-1],[.625,1],[.875,-1]]) {
+    const state = evaluateZenbotRig({gesture:{kind:'shake', k}}, 1);
+    const { head, hair_back } = state.deformers;
+    assert.ok(head.tx * sign > 5 && head.a * sign > 6 && head.sx < .92);
+    assert.ok(state.expression.gazeX * sign > 3);
+    assert.ok(hair_back.tx * sign < -2 && Math.abs(hair_back.a) <= 4);
+  }
+});
+
+test('physics overrides both the static drawing and articulated knees even with residual sit progress', () => {
+  for (const kind of ['held','peek','air','landing']) {
+    for (const face of ['neutral','shy']) {
+      const interaction = { kind, face, motion:1, swingAngle:0, shakeIntensity:0, fallBlend:0, landingK:0 };
+      const state = evaluateZenbotRig({mode:'sit',modeT:2,sit:1,face,interaction}, 2);
+      assert.equal(state.motion.seatedArticulated,false);
+      assert.equal(state.alpha.sit_full,0);
+      assert.equal(state.alpha.arm_r,1);
+      assert.ok(Math.abs(state.deformers.body.ty) < 1);
+      assert.equal(state.deformers.leg_l.ty,0);
+      assert.equal(state.deformers.leg_r.ty,0);
+    }
+  }
+});
+
+test('seated gestures and expressions animate real parts without lifting the feet', () => {
+  const seat = {mode:'sit',modeT:2,sit:1};
+  for (const face of ['neutral','content','sleepy']) {
+    assert.equal(evaluateZenbotRig({...seat,face},2).alpha.sit_full,1);
+  }
+  for (const extra of [
+    ...['wave','nod','shake','bow','flap','shiver'].map(kind => ({gesture:{kind,k:.4}})),
+    {face:'shy'}, {face:'content',explicitExpression:'happy'},
+  ]) {
+    const state = evaluateZenbotRig({...seat,...extra}, 2);
+    assert.equal(state.alpha.sit_full,0);
+    assert.equal(state.alpha.arm_r,1);
+    assert.equal(state.alpha.face_base,1);
+    assert.ok(Math.abs(state.deformers.body.ty - 36) < .2);
+    for (const id of ['leg_l','leg_r']) assert.equal(state.deformers[id].ty,-36);
+  }
+  const happy = {...seat,face:'happy'};
+  assert.equal(evaluateZenbotRig(happy,2,{turn:true}).alpha.sit_full,1);
+  assert.equal(evaluateZenbotRig({...happy,gesture:{kind:'spin',k:.5}},2).alpha.sit_full,1);
 });
 
 test('manifest adapter maps canonical names, aliases, and missing deformers', () => {
@@ -515,4 +564,31 @@ test('motion resolution follows contract priority and facing-change fallback', (
     resolveZenbotRigMotion({ mode: 'walk', gesture: { kind: 'nod', k: 0.3 } }, { turn: true }).id,
     'nod',
   );
+});
+
+test('dance alternates overhead accents, a central dip and a two-arm jump', () => {
+  const pose = p => evaluateZenbotRig({ mode: 'dance', modeT: p * 3.4 }, p * 3.4).deformers;
+  const right = pose(.17), dip = pose(.375), left = pose(.62), jump = pose(.84);
+  assert.ok(Math.abs(right.arm_r.a) - Math.abs(right.arm_l.a) > 80);
+  assert.ok(Math.abs(left.arm_l.a) - Math.abs(left.arm_r.a) > 80);
+  assert.ok(right.leg_r.ty < right.leg_l.ty && left.leg_l.ty < left.leg_r.ty);
+  assert.ok(dip.body.ty > 4 && dip.head.a > 5 && dip.body.sy < 1);
+  assert.ok(jump.body.ty < -10 && jump.arm_l.a > 90 && jump.arm_r.a < -90);
+});
+
+test('flap alternates kick height through large wing strokes', () => {
+  const pose = seconds => evaluateZenbotRig({ gesture: { kind: 'flap', k: seconds / 1.5 } }, seconds).deformers;
+  const left = pose(.75), right = pose(7 / 12);
+  assert.ok(left.leg_l.ty < left.leg_r.ty - 5);
+  assert.ok(right.leg_r.ty < right.leg_l.ty - 5);
+  const strokes = Array.from({ length: 25 }, (_, i) => pose(.6 + i / 100).arm_l.a);
+  assert.ok(Math.max(...strokes) - Math.min(...strokes) > 70);
+});
+
+test('turn lifts the lead foot and then the trailing foot before planting both', () => {
+  const pose = p => evaluateZenbotRig({ mode: 'idle' }, 0, { turn: true, motionT: p * .4 }).deformers;
+  const first = pose(.325), second = pose(.635), end = pose(1);
+  assert.ok(first.leg_l.ty < first.leg_r.ty - 4);
+  assert.ok(second.leg_r.ty < second.leg_l.ty - 4);
+  assert.ok(Math.abs(end.leg_l.ty) < .01 && Math.abs(end.leg_r.ty) < .01);
 });

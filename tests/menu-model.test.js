@@ -96,9 +96,15 @@ test('zenbot is offered as a figure and is disabled without its manifest', () =>
   assert.equal(missing.find((item) => item.id === 'zenbot').enabled, false);
 });
 
-test('zenbot has no renderer switch', () => {
-  const menu = buildMenuModel({ figure: 'zenbot' });
-  assert.equal(menu.some(entry => entry.id === 'change-zenbot-renderer'), false);
+test('Zenbot renderer radio menu tracks selection and available catalogs', () => {
+  let selected;
+  const menu = buildMenuModel({ figure: 'zenbot', zenbotRenderer: 'sprite', zenbotRigAvailable: true,
+    zenbotSpriteAvailable: true, onSelectZenbotRenderer: id => { selected = id; } });
+  const engines = menu.find(entry => entry.id === 'change-zenbot-renderer').submenu;
+  assert.deepEqual(engines.map(item => item.id), ['rig', 'sprite', 'auto']);
+  assert.deepEqual(engines.map(item => item.checked), [false, true, false]);
+  engines[0].click();
+  assert.equal(selected, 'rig');
 });
 
 test('legacy figures and skins are absent from selectable menus', () => {
@@ -152,4 +158,25 @@ test('the xingyin manifest exposes the expected nine ordered skins', async () =>
     ['ocean-maid', '海之女仆'],
     ['violet-stars', '紫星'],
   ]);
+});
+
+test('both renderers expose the same seven selectable Zenbot colors', async () => {
+  const { ZENBOT_SPRITE_SKINS } = await import('../src/renderer/characters/zenbot-manifest.js');
+  const { listZenbotRigSkins } = await import('../src/renderer/characters/zenbot-rig-manifest.js');
+  const rig = JSON.parse(await fs.readFile(new URL('../assets/characters/zenbot/rig/manifest.json', import.meta.url)));
+  for (const zenbotRenderer of ['rig', 'sprite']) {
+    let color;
+    const menu = buildMenuModel({
+      figure: 'zenbot', skin: 'qwen-default', zenbotRenderer,
+      zenbotRigAvailable: zenbotRenderer === 'rig', zenbotSpriteAvailable: zenbotRenderer === 'sprite',
+      skins: zenbotRenderer === 'rig' ? listZenbotRigSkins(rig) : ZENBOT_SPRITE_SKINS,
+      onSelectSkin: id => { color = id; },
+    });
+    const items = menu.find(item => item.id === 'change-skin').submenu;
+    assert.equal(items.length, 7);
+    assert.deepEqual(items.map(item => item.id).sort(), ZENBOT_SPRITE_SKINS.map(skin => skin.id).sort());
+    assert.deepEqual(items.filter(item => item.checked).map(item => item.id), ['qwen-default']);
+    items[0].click();
+    assert.equal(color, items[0].id);
+  }
 });

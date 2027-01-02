@@ -18,7 +18,7 @@ const ZIP_PATH = path.join(DIST_DIR, `${STAGE_NAME}-portable.zip`);
 
 async function copyFiltered(src, dst) {
   const stat = await fs.stat(src);
-  if (shouldSkip(src)) return;
+  if (shouldSkip(src, { includeSprite: process.argv.includes('--with-sprite') })) return;
   if (stat.isDirectory()) {
     await fs.mkdir(dst, { recursive: true });
     for (const entry of await fs.readdir(src)) {

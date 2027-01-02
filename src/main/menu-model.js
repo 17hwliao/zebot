@@ -142,7 +142,18 @@ export function buildMenuModel(state = {}) {
     { type: 'separator' },
   ];
 
-  if (current.figure === FIGURE_ZENBOT && manifestReady && current.skins.length > 0) {
+  const rig = state.zenbotRigAvailable, sprite = state.zenbotSpriteAvailable;
+  if (current.figure === FIGURE_ZENBOT && (rig || sprite)) {
+    const selected = state.zenbotRenderer ?? state.character?.zenbotRenderer ?? 'rig';
+    menu.push({
+      id: 'change-zenbot-renderer', label: 'zenbot 渲染器',
+      submenu: [['rig','Rig（骨骼动画 · 默认）',rig], ['sprite','精灵（二次元原画）',sprite], ['auto','自动（优先 Rig）',true]]
+        .map(([id,label,enabled]) => ({ id, label, type:'radio', checked:selected === id, enabled:Boolean(enabled),
+          click: () => state.onSelectZenbotRenderer?.(id) })),
+    });
+  }
+
+  if (current.figure === FIGURE_ZENBOT && (manifestReady || rig || sprite) && current.skins.length > 0) {
     menu.push({
       id: 'change-skin',
       label: 'zenbot 配色 / 服装',
