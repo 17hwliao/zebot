@@ -4,7 +4,7 @@ import { ZENBOT_GESTURES, ZENBOT_PARTICLES, chooseZenbotMotion, spinPose, turnPo
 export { ZENBOT_GESTURES, ZENBOT_PARTICLES, chooseZenbotMotion };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const IMAGE_CACHE_LIMIT = 96;
+const IMAGE_CACHE_LIMIT = 128;
 let serial = 0;
 
 function clamp(value, min, max) {
@@ -70,6 +70,10 @@ export function spritePose(frame, turning = false) {
   }
   const leaving = ['walk','run','crouch','air','land','wake','dance','look','stand'].includes(mode);
   const seated = !leaving && (mode === 'sit' || mode === 'sleep' || frame.sit > .45);
+  const gesture = frame.gesture?.kind;
+  if (mode === 'sit' && !turning && gesture !== 'spin' && ZENBOT_GESTURES.includes(gesture)) {
+    return { motion: 'sit-' + gesture, seated, expression };
+  }
   const motion = seated ? (mode === 'sleep' ? 'sleep' : 'sit') : chooseZenbotMotion(frame, { turn: turning });
   return { motion, seated, expression };
 }
@@ -84,8 +88,15 @@ export function selectSpriteFrameIndex(id, asset, frame, turnProgress, elapsed) 
   if (id === 'turn' && turnProgress < 1) {
     return Math.min(count - 1, Math.floor(clamp(turnProgress, 0, 1) * count));
   }
-  if (id === 'flap' && frame.gesture?.kind === 'flap' && frame.interaction?.kind !== 'air') {
-    return Math.floor(clamp(frame.gesture.k ?? 0, 0, .9999) * count * 2.5) % count;
+  const k = clamp(frame.gesture?.k ?? 0, 0, .9999);
+  if ((id === 'shake' || id === 'sit-shake') && count >= 4) {
+    return [0, 1, 2, 1, 0, 1, 2, 3][Math.floor(k * 8)];
+  }
+  if (id === 'sit-nod') return Math.floor(k * 4) % 2;
+  if (id === 'sit-wave') return Math.floor(k * 12) % 2;
+  if (id === 'sit-bow') return k >= .1 && k <= .78 ? 0 : 1;
+  if ((id === 'flap' || id === 'sit-flap') && frame.gesture?.kind === 'flap' && frame.interaction?.kind !== 'air') {
+    return Math.floor(k * count * 2.5) % count;
   }
   const index = Math.max(0, Math.floor(elapsed * (asset.fps ?? 12)));
   return asset.loop ? index % count : Math.min(index, count - 1);
@@ -115,13 +126,17 @@ export function spriteTransform(frame, pose, turnProgress, snap, reduced, { mult
       tx += turn.tx; ty += turn.ty; a += turn.a * (multiFrame ? .45 : 1);
       sx *= 1 + (multiFrame ? .22 : .7) * (turn.sx - 1); sy *= turn.sy;
     }
+    const drawnSeat = multiFrame && pose.seated;
     switch (gesture?.kind) {
-      case 'nod': sy -= .04 * wave; ty += 2 * wave; a += 2 * wave; break;
-      case 'shake': tx += 4 * Math.sin(6 * Math.PI * k) * (1-k); break;
-      case 'wave': a -= 3 * Math.sin(8 * Math.PI * k) * wave; ty -= 3 * wave; break;
-      case 'bow': a += 7 * wave; sy -= .09 * wave; break;
-      case 'shiver': tx += Math.sin(t * 52) * 2 * wave; break;
-      case 'flap': ty -= (multiFrame ? 3 : 6) * wave; sy += .025 * Math.sin(t * 28) * wave; break;
+      case 'nod': sy -= (drawnSeat ? .008 : .04) * wave; ty += (drawnSeat ? .5 : 2) * wave; a += (drawnSeat ? .5 : 2) * wave; break;
+      case 'shake':
+        if (multiFrame) a += 1.6 * Math.sin(4 * Math.PI * k) * (1-k);
+        else tx += 4 * Math.sin(6 * Math.PI * k) * (1-k);
+        break;
+      case 'wave': a -= (drawnSeat ? .7 : 3) * Math.sin(8 * Math.PI * k) * wave; ty -= (drawnSeat ? .6 : 3) * wave; break;
+      case 'bow': a += (drawnSeat ? 1 : 7) * wave; sy -= (drawnSeat ? .012 : .09) * wave; break;
+      case 'shiver': tx += Math.sin(t * 52) * (drawnSeat ? .35 : 2) * wave; break;
+      case 'flap': ty -= (drawnSeat ? .7 : multiFrame ? 3 : 6) * wave; sy += (drawnSeat ? .006 : .025) * Math.sin(t * 28) * wave; break;
       case 'spin': {
         const spin = spinPose(k);
         sx = spin.sx; sy *= spin.sy; ty += spin.ty; a += spin.a;
@@ -256,8 +271,11 @@ export async function createZenbotFigure(options = {}) {
   const overlay = svgNode(doc, 'g', {class:'zenbot-face-overlay','pointer-events':'none'});
   const { centerX, feetY, logoHeight, referenceCanvas } = manifest.drawing;
   const scale = logoHeight / referenceCanvas[1];
-  setAttr(overlay, 'transform', 'translate(' + (centerX - scale * referenceCanvas[0]/2) + ' ' +
-    (feetY-logoHeight) + ') scale(' + scale + ')');
+  const standingTransform = `translate(${centerX - scale * referenceCanvas[0]/2} ${feetY-logoHeight}) scale(${scale})`;
+  // On equal-width canvases the seated eyes are 4px right and 18px lower.
+  // Both layers are anchored at the feet, so account for the shorter sit.png.
+  const seatHeight = 1312 * referenceCanvas[0] / 1199;
+  const seatTransform = `translate(${centerX - scale * (referenceCanvas[0]/2 - 4)} ${feetY - scale * (seatHeight - 18)}) scale(${scale})`;
   spriteGroup.append(overlay);
   const gradient = svgNode(doc, 'radialGradient', {id:uid+'-fade'});
   gradient.append(svgNode(doc,'stop',{offset:'.74','stop-color':'white'}),
@@ -274,6 +292,7 @@ export async function createZenbotFigure(options = {}) {
     overlay.append(image);
     return image;
   }
+  const seatedFace = patch('sit-face',[[636,510,254,146]]);
   const eyes = patch('eyes',[[532,498,102,85],[736,498,82,84]]);
   const mouth = patch('mouth',[[644,573,53,41]]);
   let skin, disposed = false, draws = 0, idle = null, active = layerA, other = layerB;
@@ -406,7 +425,8 @@ export async function createZenbotFigure(options = {}) {
     active.id = id;
     const changed = other.url && (kind !== other.kind || id !== other.id);
     const fade = changed && !reduced() && kind === 'expression' && other.kind === kind && manifest.timing.crossfadeMs;
-    const snap = changed && !fade && !reduced() && (kind === 'motion' || other.kind === 'motion') && manifest.timing.poseSnapMs;
+    const drawnGesture = [id, other.id].some(key => key === 'shake' || key?.startsWith('sit-'));
+    const snap = changed && !drawnGesture && !fade && !reduced() && (kind === 'motion' || other.kind === 'motion') && manifest.timing.poseSnapMs;
     transitionMode = fade ? 'crossfade' : snap ? 'snap' : 'direct';
     snapStart = snap ? t : -Infinity;
     fadeStart = fade ? t : -Infinity;
@@ -425,7 +445,9 @@ export async function createZenbotFigure(options = {}) {
     if (previousFacing && facing !== previousFacing && !frame.interaction) turnStart = t;
     previousFacing = facing;
     const turn = clamp((t-turnStart) / Math.max(.001,manifest.timing.turnMs/1000), 0, 1);
-    const pose = spritePose({...frame, face:chooseZenbotExpression(frame.face ?? face, manifest.expressionAliases)}, turn < 1);
+    const faceName = frame.face ?? face;
+    const resting = frame.mode === 'sit' && faceName === 'content';
+    const pose = spritePose({...frame, face:resting ? 'neutral' : chooseZenbotExpression(faceName, manifest.expressionAliases)}, turn < 1);
     // Kit mirrors its parent group through zero. The authored turn already
     // contains the perspective change, so keep only the sign of that mirror.
     const width = Math.abs(frame.facing);
@@ -473,7 +495,7 @@ export async function createZenbotFigure(options = {}) {
     setAttr(active.element,'opacity',fade);
     setAttr(other.element,'opacity',1-fade);
     const transform = spriteTransform({ ...frame, t }, pose, turn, snap === 1 ? 0 : Math.sin(Math.PI * snap),
-      reduced(), { multiFrame: frames.length > 1 && !pose.seated });
+      reduced(), { multiFrame: frames.length > 1 });
     const { tx, ty, a } = transform;
     // Ground gestures may overscale the drawing. In flight the ribbon needs
     // the clearance above the standard canvas, while the feet stay anchored.
@@ -484,15 +506,24 @@ export async function createZenbotFigure(options = {}) {
       doubleBlink = Boolean(blinkAt && !doubleBlink && Math.random() < .2);
       blinkAt = t + (doubleBlink ? .09 : 2.4 + Math.random()*2.8);
     }
-    const aligned = kind === 'expression' && active.kind === kind && fade === 1 && !active.asset.frames &&
-      !reduced() && !['sleepy','wink','cry','happy','love'].includes(active.id);
+    const onSeat = active.id === 'sit' && id === 'sit' && !frame.gesture;
+    setAttr(overlay, 'transform', onSeat ? seatTransform : standingTransform);
+    const faceFile = onSeat && pose.expression !== 'neutral' && manifest.expressions[pose.expression]?.file;
+    if (faceFile) warm(faceFile);
+    const faceEntry = faceFile && cache.get(source(faceFile));
+    const seatedOverlay = Boolean(faceEntry?.ready);
+    if (seatedOverlay) setAttr(seatedFace, 'href', faceEntry.url);
+    setAttr(seatedFace, 'opacity', seatedOverlay ? 1 : 0);
+    const seatedExpression = onSeat ? (seatedOverlay ? pose.expression : 'neutral') : null;
+    const aligned = (onSeat || (kind === 'expression' && active.kind === kind && fade === 1 && !active.asset.frames)) &&
+      !reduced() && !['sleepy','wink','cry','happy','love'].includes(seatedExpression ?? active.id);
     const blink = aligned ? Math.max(frame.eyeClose || 0, frame.blink || 0,
       Math.sin(Math.PI * clamp((t-blinkAt)/.11,0,1))) : 0;
     const talk = aligned ? clamp(frame.talk || 0,0,1) * (.68 + .32*Math.sin(t*26)) : 0;
     setAttr(eyes,'opacity',blink);
     setAttr(mouth,'opacity',talk);
     draws++;
-    diagnostics = { ...pose, turning:turn < 1, sx, sy, tilt:a, frameIndex:n, blink, talk, transitionMode,
+    diagnostics = { ...pose, seatedExpression, seatedOverlay, turning:turn < 1, sx, sy, tilt:a, frameIndex:n, blink, talk, transitionMode,
       activeFrames:fade > 0 && fade < 1 ? 2 : 1, activeKind:active.kind, activeId:active.id, file:active.url };
   }
 
@@ -529,7 +560,7 @@ export async function createZenbotFigure(options = {}) {
     }
     for (const entry of cache.values()) entry.img.removeAttribute('src');
     cache.clear();
-    for (const node of [eyes,mouth,active.image,other.image]) node.removeAttribute('href');
+    for (const node of [seatedFace,eyes,mouth,active.image,other.image]) node.removeAttribute('href');
     root.remove();
   }
 
@@ -546,10 +577,10 @@ export async function createZenbotFigure(options = {}) {
     const asset = kind === 'motion' ? manifest.motions[id] : manifest.expressions[id];
     return asset.frames ?? [asset.file];
   });
-  // The first frame now occupies 'file'. Keep the five original stills warm
+  // The first frame now occupies 'file'. Keep the original stills warm
   // as well, so a missing frame can fall back to the same pose.
   const stills = new Map();
-  for (const id of ['walk', 'run', 'turn', 'dance', 'flap']) {
+  for (const id of ['walk', 'run', 'turn', 'dance', 'flap', 'shake']) {
     if (manifest.motions[id]?.file === 'motions/' + id + '-0.png') stills.set(id, 'motions/' + id + '.png');
   }
   const queue = [...new Set([...priority, ...listZenbotAssets(manifest), ...stills.values()])];

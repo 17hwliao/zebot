@@ -594,6 +594,31 @@ test('seated pose swaps the whole rig for the dedicated sitting drawing', () => 
   rig.dispose();
 });
 
+test('renderer exposes articulated seated gestures, facial expressions and smooth return to rest', async () => {
+  const manifest = JSON.parse(readFileSync(new URL('../assets/characters/zenbot/rig/manifest.json', import.meta.url)));
+  const { document } = createMockGlDocument();
+  const figure = await createZenbotRigFigure({ document, manifest, loadReferenceManifest:false });
+  const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  const draw = (t, face, gesture) => {
+    figure.draw(group, face, {t, mode:'sit', sit:1, modeT:2, gesture});
+    return figure.stats;
+  };
+  assert.equal(draw(1,'content').sitAlpha,1);
+  for (const kind of ['wave','nod','shake','bow','flap','shiver']) {
+    const stats = draw(2,'content',{kind,k:.375});
+    assert.ok(stats.seatedArticulated && stats.seated);
+    assert.deepEqual([stats.sitAlpha,stats.armAlpha,stats.faceAlpha],[0,1,1]);
+    assert.ok(stats.bodyY > 25 && stats.legY === -36);
+    if (kind === 'shake') assert.ok(stats.headX < -7 && stats.headA < -9);
+    if (kind === 'wave') assert.ok(stats.armR < -90);
+  }
+  assert.equal(draw(3,'shy').seatedArticulated,true);
+  const returning = draw(3.06,'neutral');
+  assert.ok(returning.sitAlpha > 0 && returning.sitAlpha < 1);
+  assert.equal(draw(3.2,'content').sitAlpha,1);
+  figure.dispose();
+});
+
 test('hair crown follows the head exactly while only lower lengths sway', () => {
   const raw = JSON.parse(readFileSync(new URL('../assets/characters/zenbot/rig/manifest.json', import.meta.url), 'utf8'));
   const manifest = validateZenbotRigManifest(raw);

@@ -30,6 +30,7 @@
       "motion:run",
       "motion:turn",
       "motion:flap",
+      "motion:shake",
       "motion:dance",
       "motion:jump"
     ]
@@ -77,9 +78,43 @@
       "fps": 10, "loop": false, "seconds": 0.4
     },
     "nod": { "file": "motions/nod.png", "seconds": 0.8 },
-    "shake": { "file": "motions/shake.png", "seconds": 0.8 },
+    "shake": {
+      "file": "motions/shake-0.png",
+      "frames": ["motions/shake-0.png", "motions/shake-1.png", "motions/shake-2.png", "motions/shake-3.png"],
+      "fps": 10, "loop": false, "seconds": 0.8
+    },
     "spin": { "file": "motions/spin.png", "seconds": 0.8 },
     "sit": { "file": "motions/sit.png", "seconds": 0.8, "lasting": true },
+    "sit-wave": {
+      "file": "motions/sit-wave-0.png",
+      "frames": ["motions/sit-wave-0.png", "motions/sit-wave-1.png"],
+      "fps": 6, "loop": true, "seconds": 1.7
+    },
+    "sit-nod": {
+      "file": "motions/sit-nod-0.png",
+      "frames": ["motions/sit-nod-0.png", "motions/sit-nod-1.png"],
+      "fps": 5, "loop": true, "seconds": 0.8
+    },
+    "sit-shake": {
+      "file": "motions/sit-shake-0.png",
+      "frames": ["motions/sit-shake-0.png", "motions/sit-shake-1.png", "motions/sit-shake-2.png", "motions/sit-shake-3.png"],
+      "fps": 10, "loop": false, "seconds": 0.8
+    },
+    "sit-bow": {
+      "file": "motions/sit-bow-0.png",
+      "frames": ["motions/sit-bow-0.png", "motions/sit-bow-1.png"],
+      "fps": 4, "loop": false, "seconds": 1.7
+    },
+    "sit-flap": {
+      "file": "motions/sit-flap-0.png",
+      "frames": ["motions/sit-flap-0.png", "motions/sit-flap-1.png", "motions/sit-flap-2.png", "motions/sit-flap-3.png"],
+      "fps": 10, "loop": true, "seconds": 1.5
+    },
+    "sit-shiver": {
+      "file": "motions/sit-shiver-0.png",
+      "frames": ["motions/sit-shiver-0.png", "motions/sit-shiver-1.png"],
+      "fps": 14, "loop": true, "seconds": 1.9
+    },
     "sleep": { "file": "motions/sleep.png", "seconds": 0.8, "lasting": true },
     "dizzy": { "file": "motions/dizzy.png", "seconds": 3.2 },
     "walk": {

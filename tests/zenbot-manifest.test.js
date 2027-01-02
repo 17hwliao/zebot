@@ -36,7 +36,7 @@ function pngInfo(path) {
   };
 }
 
-test('shipped zenbot manifest validates with 19 expressions and 18 motions', () => {
+test('shipped zenbot manifest validates with 19 expressions, 18 base motions and six seated clips', () => {
   const raw = rawManifest();
   const files = availableFiles();
   const manifest = validateZenbotManifest(raw, { availableFiles: files });
@@ -51,9 +51,26 @@ test('shipped zenbot manifest validates with 19 expressions and 18 motions', () 
   assert.equal(manifest.drawing.logoHeight, 292);
   assert.deepEqual(manifest.defaults.hit, [128, 118, 142]);
   assert.deepEqual(Object.keys(manifest.expressions), ZENBOT_EXPRESSION_IDS);
-  assert.deepEqual(Object.keys(manifest.motions), ZENBOT_MOTION_IDS);
-  assert.equal(listZenbotAssets(manifest).length, 54);
-  assert.equal(new Set(listZenbotAssets(manifest)).size, 54);
+  const ids = Object.keys(manifest.motions);
+  assert.deepEqual(ids.filter(id => !id.startsWith('sit-')), ZENBOT_MOTION_IDS);
+  assert.equal(ids.length, ZENBOT_MOTION_IDS.length + 6);
+  assert.equal(listZenbotAssets(manifest).length, 73);
+  assert.equal(new Set(listZenbotAssets(manifest)).size, 73);
+});
+
+test('walk, shake and seated clips use 24 numbered RGBA frames with authored timing', () => {
+  const { motions } = validateZenbotManifest(rawManifest(), { availableFiles: availableFiles() });
+  for (const [id, count, fps, loop, seconds] of [
+    ['walk',4,8,true,12], ['shake',4,10,false,.8], ['sit-wave',2,6,true,1.7],
+    ['sit-nod',2,5,true,.8], ['sit-shake',4,10,false,.8], ['sit-bow',2,4,false,1.7],
+    ['sit-flap',4,10,true,1.5], ['sit-shiver',2,14,true,1.9],
+  ]) {
+    const clip = motions[id];
+    const files = Array.from({length:count}, (_, i) => 'motions/' + id + '-' + i + '.png');
+    assert.deepEqual(clip.frames, files);
+    assert.deepEqual([clip.file, clip.fps, clip.loop, clip.seconds], [files[0], fps, loop, seconds]);
+    for (const file of files) assert.ok(pngInfo(file).rgba, file);
+  }
 });
 
 test('every zenbot sprite exists as an RGBA PNG', () => {

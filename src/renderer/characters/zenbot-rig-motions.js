@@ -551,16 +551,16 @@ function applyNod(target, elapsed) {
 
 function applyShake(target, elapsed) {
   const p = clamp(elapsed / 0.8, 0, 1);
-  const ramp = smoothstep(0, 0.1, p) * (1 - smoothstep(0.64, 1, p));
-  const decay = 1 - 0.55 * smoothstep(0.45, 1, p);
-  const q = clamp((p - 0.1) / 0.54, 0, 1);
-  const wiggle = Math.sin(TAU * 2.6 * q) * ramp * decay;
-  addDeformer(target, 'body', { tx: 2.6 * wiggle, a: -0.8 * wiggle });
-  addDeformer(target, 'chest', { a: 1.5 * wiggle, tx: 1.1 * wiggle });
-  addDeformer(target, 'head', { a: 4.2 * wiggle, tx: 3.2 * wiggle });
+  const ramp = smoothstep(0, .12, p) * (1 - smoothstep(.8, 1, p));
+  const wiggle = Math.sin(TAU * 2 * p) * ramp;
+  const lag = Math.sin(TAU * 2 * (p - .055)) * ramp;
+  addDeformer(target, 'body', { a: -.8 * wiggle });
+  addDeformer(target, 'chest', { a: -1.5 * wiggle, tx: -1.1 * wiggle });
+  addDeformer(target, 'head', { tx: 7.5 * wiggle, a: 9.5 * wiggle, sx: 1 - .12 * Math.abs(wiggle) });
+  target.gaze = { x: 6 * wiggle, y: 0, weight: 1 };
   addDeformer(target, 'arm_l', { a: -2.2 * wiggle });
   addDeformer(target, 'arm_r', { a: -2.2 * wiggle });
-  addDeformer(target, 'hair_back', { a: -3.2 * wiggle, tx: -1.1 * wiggle });
+  addDeformer(target, 'hair_back', { a: -3.8 * lag, tx: -5.2 * lag });
   addDeformer(target, 'skirt', { a: 2.7 * wiggle });
 }
 
@@ -627,10 +627,17 @@ const SIT_POSE = Object.freeze({
  * shoes at their original floor contact while the torso settles. `plop` (0..1)
  * squashes the body on the way down.
  */
+function setSittingLayers(target, context, weight) {
+  target.hints.sitFull = weight;
+  for (const id of context?.partIds ?? ZENBOT_PART_IDS) {
+    target.alpha[id] = id === 'sit_full' ? weight : 1 - weight;
+  }
+}
+
 function applySeatedBase(target, amount, plop = 0, context = null) {
   const k = clamp(amount, 0, 1);
   if (k <= 0) return;
-  const sitIn = smoothstep(0.45, 0.72, k);
+  const sitIn = context?.mode === 'wake' ? 0 : smoothstep(0.45, 0.72, k);
   addDeformer(target, 'body', {
     ty: SIT_POSE.bodyDrop * k - 0.8 * plop,
     a: -0.6 * k,
@@ -656,9 +663,7 @@ function applySeatedBase(target, amount, plop = 0, context = null) {
     sx: 1 + 0.035 * plop,
     sy: 1 - 0.055 * plop,
   });
-  const partIds = context?.partIds?.length ? context.partIds : ZENBOT_PART_IDS;
-  target.hints.sitFull = sitIn;
-  for (const id of partIds) target.alpha[id] = id === 'sit_full' ? sitIn : 1 - sitIn;
+  setSittingLayers(target, context, sitIn);
 }
 
 function applySit(target, elapsed, context) {
@@ -921,11 +926,7 @@ function blinkAmount(frame, time, options) {
 }
 
 function resolveExpressionFace(frame, options) {
-  const name = typeof frame?.face === 'string' && frame.face
-    ? frame.face
-    : typeof options.face === 'string' && options.face
-      ? options.face
-      : 'neutral';
+  const name = frame?.explicitExpression || frame?.face || options.face || 'neutral';
   const aliasSource = options.expressionAliases ?? options.manifest?.expressionAliases;
   const aliases = aliasSource && typeof aliasSource === 'object'
     ? aliasSource
@@ -1070,7 +1071,31 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
     applyMotion(gesture, resolved.gestureId, gestureElapsed, t, safeOptions, context);
   }
 
+  const turning = safeOptions.turn || (safeOptions.previousFacing != null && safeFrame.facing != null &&
+    normalizedFacing(safeOptions.previousFacing) !== normalizedFacing(safeFrame.facing));
+  const face = safeFrame.explicitExpression || safeFrame.face || safeOptions.face;
+  const expressive = face !== 'content' && !['neutral', 'sleepy'].includes(resolveExpressionFace(safeFrame, safeOptions));
+  const articulate = mode === 'sit' && !turning && resolved.baseId !== 'turn' &&
+    resolved.gestureId !== 'spin' && (resolved.gestureId || expressive);
   const active = resolved.gestureId ? mergePose(base, gesture) : base;
+  if (articulate) {
+    // The gesture blend attenuates the base. Pin hips and feet after blending,
+    // including during flap, which would otherwise lift the whole figure.
+    setSittingLayers(active, context, 0);
+    active.deformers.body.ty = SIT_POSE.bodyDrop;
+    active.deformers.body.sy = 1;
+    active.deformers.chest.a += active.deformers.body.a;
+    active.deformers.body.a = 0;
+    if (resolved.gestureId === 'shiver') {
+      addDeformer(active, 'arm_l', { a:-69, ty:-5 });
+      addDeformer(active, 'arm_r', { a:69, ty:-5 });
+    }
+    for (const leg of ['leg_l', 'leg_r']) {
+      active.deformers[leg].ty = SIT_POSE.legY;
+      active.deformers[leg].a = 0;
+    }
+  }
+  active.hints.seatedArticulated = Boolean(articulate);
   applySeatedContinuity(active, safeFrame, safeOptions, context, t);
   const sitFullWeight = clamp(finite(active.hints.sitFull, 0), 0, 1);
   if (resolved.gestureId && sitFullWeight > 0.01) {
@@ -1085,8 +1110,7 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
       sy: 1 + (gBody.sy - 1) * sitFullWeight,
     });
   }
-  const turning = safeOptions.turn || (safeOptions.previousFacing != null && safeFrame.facing != null &&
-    normalizedFacing(safeOptions.previousFacing) !== normalizedFacing(safeFrame.facing));
+
   if (sitFullWeight > .01 && (turning || resolved.baseId === 'turn')) {
     const overlay = pose();
     applyTurn(overlay, safeOptions.turnElapsed ?? safeOptions.motionT ?? safeFrame.motionT ?? .18);
@@ -1177,6 +1201,7 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
     ...(active.z && { z: active.z, tint: active.tint }),
     motion: {
       id: resolved.id,
+      seatedArticulated: active.hints.seatedArticulated,
       gestureId: resolved.gestureId,
       baseId: resolved.baseId,
       layer: resolved.layer,

@@ -717,6 +717,7 @@ export async function createZenbotRigFigure(options = {}) {
   let displayTime = 0;
   let lastFrameTime = null;
   let draws = 0, motionStats = {};
+  let lastArticulated = -Infinity;
   let contextLosses = 0;
   let lossTimer = null;
   let appliedGuide = null;
@@ -1020,6 +1021,30 @@ export async function createZenbotRigFigure(options = {}) {
     if (progress >= 1) finishExpressionTransition();
   }
 
+  function foldSeatedKnees(states) {
+    // Use the existing contact meshes to round the tops of the stockings in
+    // front of the skirt. The shoes share the warp, so stop before the ankle.
+    states.z = { ...states.z, leg_l:47, leg_r:47, shoe_l:48, shoe_r:48 };
+    gaitContacts.forEach((contact, side) => {
+      if (!contact) return;
+      const leg = model.parts.find(part => part.id === contact.id);
+      if (!leg) return;
+      const [x, y, width, height] = leg.box;
+      const center = x + width / 2;
+      const top = y + states[contact.id].ty;
+      const start = top + height / 4;
+      const end = contact.ankle + states[contact.id].ty;
+      states[contact.key] = { fn: (_u, _v, px, py) => {
+        if (py >= end) return [0, 0];
+        const weight = 1 - clamp((py - start) / (end - start), 0, 1);
+        const edge = (px - center) / (width / 2);
+        const dx = (side ? -4 : 5) + 3 * edge;
+        const dy = top + 3 + 7 * edge * edge - start;
+        return [dx * weight, Math.max(0, start - py) + dy * weight];
+      } };
+    });
+  }
+
   function externalMotionStates(frame, turnK, blink) {
     const selection = chooseZenbotMotion(frame, { turn: turnK > 0 });
     const evalOptions = {
@@ -1070,9 +1095,23 @@ export async function createZenbotRigFigure(options = {}) {
     }
     if (adapted.z) states.z = { ...adapted.z };
     if (adapted.tint) states.tint = { ...adapted.tint };
+    const seatedArticulated = Boolean(state.motion?.seatedArticulated && states.alpha?.sit_full === 0);
+    if (seatedArticulated) {
+      lastArticulated = displayTime;
+      foldSeatedKnees(states);
+    }
+    else if (frame.mode !== 'sit' || turnK || frame.gesture) lastArticulated = -Infinity;
+    else if (states.alpha?.sit_full === 1 && displayTime - lastArticulated < .12) {
+      const progress = (displayTime - lastArticulated) / .12;
+      const weight = progress * progress * (3 - 2 * progress);
+      for (const { id } of manifest.parts) states.alpha[id] = id === 'sit_full' ? weight : 1 - weight;
+    }
     const seated = states.alpha?.sit_full > .5;
     const root = seated ? states[adapted.deformerMapping?.sit_full ?? 'sit_full'] : states[bodyKey];
-    motionStats = { motion: selection, seated, turning: turnK > 0, sx: root?.sx, sy: root?.sy, tilt: root?.a,
+    motionStats = { motion: selection, seated: seated || frame.mode === 'sit', seatedArticulated, turning: turnK > 0, sx: root?.sx, sy: root?.sy, tilt: root?.a,
+      sitAlpha: states.alpha?.sit_full, armAlpha: states.alpha?.arm_r, faceAlpha: states.alpha?.face_base,
+      armR: states.arm_r?.a, headX: states.head?.tx, headA: states.head?.a, bodyY: states[bodyKey]?.ty,
+      legY: states.leg_r?.ty, gestureK: frame.gesture?.k,
       turnZ: states.z?.arm_r, shade: states.tint?.hair_back?.[3] };
     states.mix = expressionTransition ? faceMix : 0;
     return {
@@ -1295,7 +1334,7 @@ export async function createZenbotRigFigure(options = {}) {
     let expressionFace = null;
     if (motionEvaluator) {
       try {
-        const external = externalMotionStates(frame, turnK, blink);
+        const external = externalMotionStates({ ...frame, face: faceName }, turnK, blink);
         states = external.states;
         expressionFace = external.face;
         pose = targetPose;

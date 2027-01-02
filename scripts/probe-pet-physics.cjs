@@ -184,7 +184,11 @@ async function run() {
     let image, pixels, opaque;
     for (let attempt = 0; attempt < 3; attempt++) {
       win.webContents.invalidate();
-      await evalPet('new Promise(resolve => requestAnimationFrame(() => resolve(true)))');
+      // SVG image href changes need a paint and a compositor swap. One RAF
+      // can still copy the previous picture even when the filename is new.
+      await evalPet(verifyFrame
+        ? 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))'
+        : 'new Promise(resolve => requestAnimationFrame(() => resolve(true)))');
       image = await win.webContents.capturePage(rect);
       pixels = image.toBitmap();
       opaque = 0;
@@ -596,6 +600,19 @@ async function run() {
   assert.ok(end.stats.draws > initial.stats.draws && !end.stats.failedTextures && !end.stats.contextLosses);
   const parity = {};
   const motion = word => win.webContents.send('pet:motion', word);
+  const frameEvidence = {};
+  function checkBones(stats) {
+    assert.equal(stats.seatedArticulated, true);
+    assert.equal(stats.sitAlpha, 0);
+    assert.equal(stats.armAlpha, 1);
+    assert.equal(stats.faceAlpha, 1);
+    assert.ok(Math.abs(stats.bodyY - 36) < 1 && stats.legY === -36);
+  }
+  const articulated = {
+    wave: s => s.armR < -90, nod: s => s.headA > 4,
+    shake: s => Math.abs(s.headX) > 6, bow: s => s.headA > 6,
+    flap: s => s.armR < -75, shiver: s => s.armR > 55 && Math.abs(s.headX) > .5,
+  };
   async function comparePoses(engine) {
     motion('stand');
     // The previous chat acknowledgement can still be nodding after stand.
@@ -609,8 +626,13 @@ async function run() {
         await until(s => s.mode === 'sit' && s.stats.seated, engine + ' sit');
         await pause(550);
       }
-      for (const word of seated ? ['nod','wave','turn','spin','flap'] : ['turn','spin']) {
+      for (const word of seated ? [...Object.keys(articulated), 'turn', 'spin'] : ['turn','spin']) {
         const label = prefix + word;
+        if (seated && articulated[word] && engine === 'sprite') {
+          await sampleFrames(label, ['shake','flap'].includes(word) ? 4 : 2);
+          poses[label] = { seated, image:label };
+          continue;
+        }
         motion(word);
         const frame = await until(s => {
           if (s.stats.seated !== seated || s.renderer !== engine) return false;
@@ -618,17 +640,58 @@ async function run() {
             s.stats.motion === (seated ? 'sit' : 'turn');
           if (s.gesture !== word) return false;
           if (word === 'spin') return s.stats.sx < -.62;
-          return Math.abs(s.stats.tilt) > .4 || Math.abs(s.stats.sy - 1) > .01;
+          return s.stats.seatedArticulated && articulated[word](s.stats);
         }, engine + ' ' + label);
         if (seated) assert.equal(frame.mode, 'sit');
         if (engine === 'sprite') assert.equal(frame.stats.activeId, seated ? 'sit' : word);
+        if (engine === 'rig' && seated) {
+          if (articulated[word]) checkBones(frame.stats);
+          else assert.equal(frame.stats.sitAlpha, 1);
+        }
         if (engine === 'rig' && word === 'spin') {
           assert.equal(frame.stats.turnZ, 52);
           assert.ok(frame.stats.shade > 0);
         }
         poses[label] = { sx:frame.stats.sx, seated, image:frame.stats.activeId ?? frame.stats.motion };
+        if (engine === 'rig' && seated && articulated[word]) {
+          const { armR, headX, headA, bodyY, seatedArticulated, sitAlpha } = frame.stats;
+          Object.assign(poses[label], { armR, headX, headA, bodyY, seatedArticulated, sitAlpha });
+        }
         await capture(engine + '-' + label, frame);
         await until(s => !s.gesture && !s.stats.turning && s.stats.sx > .97, label + ' settle');
+      }
+      if (seated) {
+        for (const face of ['happy','shy']) {
+          win.webContents.send('pet:update', { explicitExpression:face, expressionHoldMs:1200, roam:false });
+          const match = s => s.mode === 'sit' && s.stats.expression === face &&
+            (engine === 'sprite' ? s.stats.activeId === 'sit' && s.stats.seatedOverlay &&
+              s.stats.seatedExpression === face : s.stats.seatedArticulated);
+          await until(match, engine + ' seated ' + face);
+          await pause(200);
+          const frame = await snapshot();
+          assert.ok(match(frame));
+          if (engine === 'rig') checkBones(frame.stats);
+          if (engine === 'sprite') {
+            // Verify the eyes overlap the original sitting eyes in SVG space.
+            const error = await evalPet(`(() => {
+              const overlay = document.querySelector('#petG .zenbot-face-overlay');
+              const layer = [...overlay.parentNode.querySelectorAll('svg')].find(svg =>
+                svg.querySelector('image')?.getAttribute('href')?.endsWith('/motions/sit.png'));
+              const matrix = layer.getScreenCTM().inverse().multiply(overlay.getScreenCTM());
+              return [[538,493,582,550],[734,494,792,550]].map(([x,y,u,v]) => {
+                const p = new DOMPoint(x,y).matrixTransform(matrix);
+                return Math.hypot(p.x-u,p.y-v);
+              });
+            })()`);
+            assert.ok(error.every(distance => distance < 8), JSON.stringify(error));
+          }
+          poses['sit-' + face] = { seated, expression:face, overlay:frame.stats.seatedOverlay,
+            seatedArticulated:frame.stats.seatedArticulated };
+          await capture(engine + '-sit-' + face, frame);
+        }
+        win.webContents.send('pet:update', { explicitExpression:'neutral', expressionHoldMs:350 });
+        await until(s => s.mode === 'sit' && (engine === 'sprite' ? !s.stats.seatedOverlay :
+          s.stats.sitAlpha === 1), engine + ' sitting restored');
       }
     }
     motion('stand');
@@ -639,27 +702,30 @@ async function run() {
   replies.set('使用精灵', { renderer:'sprite' });
   replies.set('使用骨骼', { renderer:'rig' });
   await ask('使用精灵');
-  const sprite = await until(s => s.renderer === 'sprite' && s.stats.cachedImages >= 58 &&
+  const sprite = await until(s => s.renderer === 'sprite' && s.stats.cachedImages >= 78 &&
     s.stats.decodedImages === s.stats.cachedImages && !s.stats.pendingIdle, 'sprite warmup', 20000);
   assert.equal(sprite.skin, end.skin);
-  assert.ok(sprite.stats.cachedImages <= 96);
+  assert.ok(sprite.stats.cachedImages <= 128);
   assert.equal(await evalPet("document.querySelectorAll('#petG canvas').length"), 0);
   const savedEngine = async () => JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8')).character.zenbotRenderer;
   assert.equal(await savedEngine(), 'sprite');
   await comparePoses('sprite');
 
-  const frameEvidence = {};
+
   async function sampleFrames(id, total = 4) {
     const seen = new Set(), captured = new Set();
     // Accept only the frame that was still visible after the compositor copy.
     // A fast step may require another cycle on a slower display.
-    for (let attempt = 0; attempt < 2; attempt++) {
-      motion(id);
+    const seated = id.startsWith('sit-');
+    const allFrames = seated || id === 'walk' || id === 'shake';
+    for (let attempt = 0; attempt < (allFrames ? 4 : 2); attempt++) {
+      motion(id.replace(/^sit-/, ''));
       let snap = await until(s => s.stats.activeId === id && s.stats.motion === id, id + ' animation');
       const deadline = performance.now() + 2500;
       let previousIndex;
       while (snap.stats.activeId === id && performance.now() < deadline) {
         const { frameIndex, file, activeFrames, transitionMode } = snap.stats;
+        if (seated) assert.ok(snap.mode === 'sit' && snap.stats.seated && !snap.stats.seatedOverlay);
         assert.ok(file.endsWith('/motions/' + id + '-' + frameIndex + '.png'), file);
         assert.equal(activeFrames, 1);
         if (previousIndex !== undefined && previousIndex !== frameIndex) assert.equal(transitionMode, 'direct');
@@ -672,18 +738,21 @@ async function run() {
         await pause(8);
         snap = await snapshot();
       }
-      if (id === 'turn' || id === 'flap') {
+      if (seated) {
+        await until(s => !s.gesture && s.stats.activeId === 'sit' && s.mode === 'sit', id + ' finish');
+      } else if (id === 'turn' || id === 'flap' || id === 'shake') {
         await until(s => !s.gesture && !s.stats.turning && s.mode === 'idle', id + ' finish');
       } else {
         motion('stand');
         await until(s => s.mode === 'idle' && !s.stats.turning, id + ' stop');
       }
-      if (seen.size === total && captured.size >= 2) break;
+      if (seen.size === total && captured.size >= (allFrames ? total : 2)) break;
     }
     frameEvidence[id] = { indices:[...seen].sort(), screenshots:[...captured].sort() };
-    assert.ok(seen.size >= (id === 'dance' ? 4 : 3) && captured.size >= 2, JSON.stringify(frameEvidence));
+    if (allFrames) assert.equal(captured.size, total, JSON.stringify(frameEvidence));
+    else assert.ok(seen.size >= (id === 'dance' ? 4 : 3) && captured.size >= 2, JSON.stringify(frameEvidence));
   }
-  for (const id of ['turn', 'walk', 'run', 'dance', 'flap']) await sampleFrames(id, id === 'dance' ? 6 : 4);
+  for (const id of ['turn', 'walk', 'shake', 'run', 'dance', 'flap']) await sampleFrames(id, id === 'dance' ? 6 : 4);
   const skins = [];
   async function switchSkin(id) {
     const result = await evalPet("window.pet.selectCharacter({figure:'zenbot',skin:'" + id + "'})");

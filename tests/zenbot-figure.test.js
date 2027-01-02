@@ -75,7 +75,7 @@ test('factory rejects cleanly instead of touching document during Node import', 
 });
 
 import { readFileSync } from 'node:fs';
-import { spritePose, spriteTransform } from '../src/renderer/figures/zenbot.js';
+import { spritePose, spriteTransform, selectSpriteFrameIndex } from '../src/renderer/figures/zenbot.js';
 import { PEEK_MICRO_BEATS } from '../src/renderer/pet-physics.js';
 import { PET_SKINS } from '../src/core/pet-capabilities.js';
 
@@ -95,7 +95,7 @@ test('seated gestures preserve their base and transforms include signed spin, tu
     for (const kind of ZENBOT_GESTURES) {
       const frame = {mode,t:1,gesture:{kind,k:.48}};
       const pose = spritePose(frame);
-      assert.equal(pose.motion,mode);
+      assert.equal(pose.motion,mode === 'sit' && kind !== 'spin' ? 'sit-' + kind : mode);
       const result = spriteTransform(frame,pose,1,0,false);
       assert.notDeepEqual(result,spriteTransform({mode,t:1},pose,1,0,false));
       if (kind === 'spin') assert.ok(result.sx < -.9);
@@ -172,10 +172,51 @@ test('preloadWord decodes a complete clip and idle batches keep the entire libra
   }
   await new Promise(resolve => setImmediate(resolve));
   // The test fixture replaces one still (wave) with a two-frame clip.
-  assert.equal(f.stats.cachedImages, 60);
-  assert.equal(f.stats.decodedImages, 60);
+  assert.equal(f.stats.cachedImages, 80);
+  assert.equal(f.stats.decodedImages, 80);
   assert.equal(f.stats.pendingIdle, false);
   f.dispose();
+});
+
+test('shake and seated clips follow gesture beats without sliding the whole drawing', () => {
+  const { motions } = JSON.parse(readFileSync(new URL('../assets/characters/zenbot/manifest.json',import.meta.url)));
+  const index = (id, k, t = 0) => selectSpriteFrameIndex(id, motions[id],
+    { gesture: { kind:id.replace(/^sit-/, ''), k } }, 1, t);
+  const beats = (id, n) => Array.from({length:n}, (_, i) => index(id, i/n));
+  for (const id of ['shake','sit-shake']) {
+    assert.deepEqual(beats(id, 8), [0,1,2,1,0,1,2,3]);
+    assert.equal(index(id, 1), 3);
+    const frame = { mode:id === 'shake' ? 'idle' : 'sit', gesture:{kind:'shake',k:.125}, t:1 };
+    const result = spriteTransform(frame, spritePose(frame), 1, 0, false, {multiFrame:true});
+    assert.equal(result.tx, 0);
+    assert.ok(Math.abs(result.a - 1.4) < .001);
+  }
+  assert.deepEqual(beats('sit-nod',4), [0,1,0,1]);
+  assert.deepEqual(beats('sit-wave',12), [0,1,0,1,0,1,0,1,0,1,0,1]);
+  assert.deepEqual(beats('sit-flap',10), [0,1,2,3,0,1,2,3,0,1]);
+  assert.deepEqual([0,.1,.78,.8].map(k => index('sit-bow',k)), [1,0,0,1]);
+  assert.deepEqual([0,.08,.15].map(t => index('sit-shiver',0,t)), [0,1,0]);
+});
+
+test('seated face follows all expressions and clears for gestures and standing', async () => {
+  const { expressions } = JSON.parse(readFileSync(new URL('../assets/characters/zenbot/manifest.json',import.meta.url)));
+  for (const reduced of [false,true]) {
+    const { f, draw } = await mount(reduced);
+    await Promise.all(['sit','sit-wave',...Object.keys(expressions)].map(id => f.preloadWord(id)));
+    const frame = {mode:'sit',face:'content',blink:1,talk:1};
+    const resting = draw(1,frame);
+    assert.equal(resting.blink,reduced ? 0 : 1);
+    assert.equal(resting.talk > 0,!reduced);
+    for (const explicitExpression of Object.keys(expressions)) {
+      const stats = draw(2,{...frame,explicitExpression});
+      assert.equal(stats.activeId,'sit');
+      assert.equal(stats.seatedExpression,explicitExpression);
+      assert.equal(stats.seatedOverlay,explicitExpression !== 'neutral');
+    }
+    assert.equal(draw(3,{...frame,face:'shy',gesture:{kind:'wave',k:.3}}).seatedOverlay,false);
+    assert.equal(draw(4,{mode:'idle',face:'happy'}).seatedOverlay,false);
+    f.dispose();
+  }
 });
 
 test('gait phase drives both strides independent of clock with direct single-layer swaps', async () => {

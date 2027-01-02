@@ -426,6 +426,8 @@ test('sitting-to-standing continuity uses the kit sit amount instead of snapping
   assert.ok(Math.abs(stand.deformers.leg_l.a - sit.deformers.leg_l.a) < 0.3);
   assert.ok(Math.abs(stand.deformers.leg_r.a - sit.deformers.leg_r.a) < 0.3);
   assert.ok(stand.deformers.body.ty > 7);
+  assert.equal(stand.alpha.sit_full, 0);
+  assert.equal(stand.alpha.arm_r, 1);
 });
 
 test('sit lowers the hips and swaps in the full sitting drawing instead of stretching the skirt', () => {
@@ -444,24 +446,35 @@ test('sit lowers the hips and swaps in the full sitting drawing instead of stret
   assert.equal(state.deformers.leg_r.a, 0, 'legs no longer splay outward');
 });
 
-test('gestures triggered while seated still animate the sit_full deformer', () => {
-  const calm = evaluateZenbotRig({ mode: 'sit', modeT: 2, sit: 1 }, 2);
-  const nodding = evaluateZenbotRig({
-    mode: 'sit',
-    modeT: 2,
-    sit: 1,
-    gesture: { kind: 'nod', k: 0.25 },
-  }, 2);
-  const shaking = evaluateZenbotRig({
-    mode: 'sit',
-    modeT: 2,
-    sit: 1,
-    gesture: { kind: 'shake', k: 0.25 },
-  }, 2);
-  assert.ok(nodding.alpha.sit_full > 0.99);
-  assert.ok(Math.abs(nodding.deformers.sit_full.a - calm.deformers.sit_full.a) > 1);
-  assert.ok(Math.abs(nodding.deformers.sit_full.ty - calm.deformers.sit_full.ty) > 1);
-  assert.ok(Math.abs(shaking.deformers.sit_full.tx - calm.deformers.sit_full.tx) > 0.5);
+test('shake turns the head twice with perspective, gaze and delayed hair', () => {
+  for (const [k, sign] of [[.125,1],[.375,-1],[.625,1],[.875,-1]]) {
+    const state = evaluateZenbotRig({gesture:{kind:'shake', k}}, 1);
+    const { head, hair_back } = state.deformers;
+    assert.ok(head.tx * sign > 5 && head.a * sign > 6 && head.sx < .92);
+    assert.ok(state.expression.gazeX * sign > 3);
+    assert.ok(hair_back.tx * sign < -2 && Math.abs(hair_back.a) <= 4);
+  }
+});
+
+test('seated gestures and expressions animate real parts without lifting the feet', () => {
+  const seat = {mode:'sit',modeT:2,sit:1};
+  for (const face of ['neutral','content','sleepy']) {
+    assert.equal(evaluateZenbotRig({...seat,face},2).alpha.sit_full,1);
+  }
+  for (const extra of [
+    ...['wave','nod','shake','bow','flap','shiver'].map(kind => ({gesture:{kind,k:.4}})),
+    {face:'shy'}, {face:'content',explicitExpression:'happy'},
+  ]) {
+    const state = evaluateZenbotRig({...seat,...extra}, 2);
+    assert.equal(state.alpha.sit_full,0);
+    assert.equal(state.alpha.arm_r,1);
+    assert.equal(state.alpha.face_base,1);
+    assert.ok(Math.abs(state.deformers.body.ty - 36) < .2);
+    for (const id of ['leg_l','leg_r']) assert.equal(state.deformers[id].ty,-36);
+  }
+  const happy = {...seat,face:'happy'};
+  assert.equal(evaluateZenbotRig(happy,2,{turn:true}).alpha.sit_full,1);
+  assert.equal(evaluateZenbotRig({...happy,gesture:{kind:'spin',k:.5}},2).alpha.sit_full,1);
 });
 
 test('manifest adapter maps canonical names, aliases, and missing deformers', () => {
