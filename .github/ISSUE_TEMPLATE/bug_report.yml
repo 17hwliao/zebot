@@ -6,14 +6,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈！提交前请先查阅 [使用说明与常见问题](https://github.com/17hwliao/zebot/blob/main/docs/DESIGN.md)。
+        请先查阅 [使用说明与常见问题](https://github.com/17hwliao/zebot#faq)。反馈动画问题时请写明当前引擎、皮肤、姿势和触发动作。
         **严禁公开 API Key、Token、Cookie、账号密码或未脱敏的个人隐私日志。**
 
   - type: input
     id: version
     attributes:
       label: 版本号 / Commit
-      placeholder: "例如：v0.1.0 或最新 main 分支 commit"
+      placeholder: "例如：v0.2.0 或源码提交短哈希"
     validations:
       required: true
 
@@ -26,7 +26,8 @@ body:
         - 桌宠物理（边缘探头 / 单摆 / 重力抛掷 / Q 版降落伞）
         - Agent 桌宠能力包（pet_action / pet_control / 指令解析）
         - 模型与 API 配置（国产模型 / 个人站 / Ollama）
-        - 纯 Rig 动画 / 换肤 / 打包构建
+        - 双引擎渲染（WebGL Rig / 精灵原画 Sprite v2 / 多帧动作 / 坐姿联动 / 换肤）
+        - 应用内版本更新 / 便携版打包构建
     validations:
       required: true
 
@@ -34,7 +35,7 @@ body:
     id: env
     attributes:
       label: 运行环境
-      placeholder: "Windows 11 23H2 / Node v22.x / Zenbot v0.1.0 或 main 分支"
+      placeholder: "Windows 11 / Zenbot v0.2.0 / 双引擎便携版或源码运行（Node.js 22）"
     validations:
       required: true
 
