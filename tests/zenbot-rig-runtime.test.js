@@ -594,6 +594,18 @@ test('seated pose swaps the whole rig for the dedicated sitting drawing', () => 
   rig.dispose();
 });
 
+test('selecting the current Rig skin cancels a different skin still loading', async () => {
+  const manifest = JSON.parse(readFileSync(new URL('../assets/characters/zenbot/rig/manifest.json', import.meta.url)));
+  const { document } = createMockGlDocument();
+  const figure = await createZenbotRigFigure({ document, manifest, loadReferenceManifest:false });
+  const original = figure.skin;
+  const stale = figure.setSkin('crimson-default');
+  assert.equal(await figure.setSkin(original), true);
+  assert.equal(await stale, false);
+  assert.equal(figure.skin,original);
+  figure.dispose();
+});
+
 test('renderer exposes articulated seated gestures, facial expressions and smooth return to rest', async () => {
   const manifest = JSON.parse(readFileSync(new URL('../assets/characters/zenbot/rig/manifest.json', import.meta.url)));
   const { document } = createMockGlDocument();

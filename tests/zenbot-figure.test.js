@@ -79,6 +79,15 @@ import { spritePose, spriteTransform, selectSpriteFrameIndex } from '../src/rend
 import { PEEK_MICRO_BEATS } from '../src/renderer/pet-physics.js';
 import { PET_SKINS } from '../src/core/pet-capabilities.js';
 
+test('explicit expressions and physical cues use the manifest aliases before validation', () => {
+  const { expressionAliases } = JSON.parse(readFileSync(new URL('../assets/characters/zenbot/manifest.json',import.meta.url)));
+  const interaction = {kind:'peek',face:'dizzy'};
+  assert.equal(spritePose({interaction},false,expressionAliases).expression,'confused');
+  assert.equal(spritePose({interaction,explicitExpression:'dragged'},false,expressionAliases).expression,'scared');
+  assert.equal(spritePose({face:'sleep'},false,expressionAliases).expression,'sleepy');
+  assert.equal(spritePose({interaction}).expression,'neutral');
+});
+
 test('interaction artwork follows all beats, held intensity, launch, chute and landing', () => {
   const pick = interaction => spritePose({interaction});
   for (const {face} of PEEK_MICRO_BEATS) assert.deepEqual(pick({kind:'peek',face}), {expression:face,motion:null,seated:false});
@@ -107,21 +116,25 @@ test('seated gestures preserve their base and transforms include signed spin, tu
   assert.equal(spritePose({mode:'dance',sit:.9}).motion,'dance');
 });
 
-async function mount(reducedMotion = false) {
+async function mount(reducedMotion = false, clipLength = 2) {
   const idle = new Set();
   class Node {
     attrs = new Map();
     getAttribute(k) { return this.attrs.get(k); }
     setAttribute(k,v) { this.attrs.set(k,v); }
-    removeAttribute(k) { this.attrs.delete(k); }
+    removeAttribute(k) { this.attrs.delete(k); if (k === 'src') this.src = ''; }
     remove() {}
     append(...children) { this.firstChild ??= children[0]; children.forEach(c => { c.parentNode=this; }); }
-    async decode() { this.naturalWidth=1117; this.naturalHeight=1409; }
+    async decode() {
+      await Promise.resolve();
+      if (!this.src) throw new Error('Image decode aborted');
+      this.naturalWidth=1117; this.naturalHeight=1409;
+    }
   }
   const document = {createElementNS:()=>new Node(),createElement:()=>new Node(),
     defaultView:{ requestIdleCallback:f=>idle.add(f) && f, cancelIdleCallback:f=>idle.delete(f) }};
   const manifest = JSON.parse(readFileSync(new URL('../assets/characters/zenbot/manifest.json',import.meta.url)));
-  manifest.motions.wave = {frames:['wave0.png','wave1.png'],fps:10,loop:false};
+  manifest.motions.wave = {frames:Array.from({length:clipLength}, (_, i) => 'wave'+i+'.png'),fps:10,loop:false};
   const f = await createZenbotFigure({document,manifest,reducedMotion});
   const root = new Node();
   const draw = (t,frame) => { f.draw(root,'neutral',{t,...frame}); return f.stats; };
@@ -158,6 +171,17 @@ test('crossfade, pose snap, overlays, predecode cancellation, palettes and frame
     assert.equal(f.stats.cachedImages,0);
     assert.equal(f.setSkin('crimson'),false);
   }
+});
+
+test('over-capacity sprite preload preserves the active image and in-flight decodes', async () => {
+  const {f,draw} = await mount(false,132);
+  const current = draw(0,{}).file;
+  const clip = await f.preloadWord('wave');
+  assert.equal(clip.length,132);
+  assert.equal(f.stats.cachedImages,128);
+  assert.equal(draw(1,{}).file,current);
+  assert.equal(f.stats.decodedImages,128);
+  f.dispose();
 });
 
 test('preloadWord decodes a complete clip and idle batches keep the entire library resident', async () => {

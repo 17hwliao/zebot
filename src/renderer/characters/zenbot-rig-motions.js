@@ -1075,7 +1075,7 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
     normalizedFacing(safeOptions.previousFacing) !== normalizedFacing(safeFrame.facing));
   const face = safeFrame.explicitExpression || safeFrame.face || safeOptions.face;
   const expressive = face !== 'content' && !['neutral', 'sleepy'].includes(resolveExpressionFace(safeFrame, safeOptions));
-  const articulate = mode === 'sit' && !turning && resolved.baseId !== 'turn' &&
+  const articulate = !safeFrame.interaction && mode === 'sit' && !turning && resolved.baseId !== 'turn' &&
     resolved.gestureId !== 'spin' && (resolved.gestureId || expressive);
   const active = resolved.gestureId ? mergePose(base, gesture) : base;
   if (articulate) {
@@ -1096,7 +1096,12 @@ export function evaluateZenbotRig(frame = {}, time, options = {}) {
     }
   }
   active.hints.seatedArticulated = Boolean(articulate);
-  applySeatedContinuity(active, safeFrame, safeOptions, context, t);
+  if (!safeFrame.interaction) applySeatedContinuity(active, safeFrame, safeOptions, context, t);
+  else if (mode === 'sit' || active.hints.sitFull || safeFrame.sit > 0) {
+    setSittingLayers(active, context, 0);
+    active.deformers.body.ty = 0;
+    active.deformers.leg_l.ty = active.deformers.leg_r.ty = 0;
+  }
   const sitFullWeight = clamp(finite(active.hints.sitFull, 0), 0, 1);
   if (resolved.gestureId && sitFullWeight > 0.01) {
     const gBody = gesture.deformers.body;

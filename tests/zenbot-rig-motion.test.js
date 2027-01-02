@@ -456,6 +456,21 @@ test('shake turns the head twice with perspective, gaze and delayed hair', () =>
   }
 });
 
+test('physics overrides both the static drawing and articulated knees even with residual sit progress', () => {
+  for (const kind of ['held','peek','air','landing']) {
+    for (const face of ['neutral','shy']) {
+      const interaction = { kind, face, motion:1, swingAngle:0, shakeIntensity:0, fallBlend:0, landingK:0 };
+      const state = evaluateZenbotRig({mode:'sit',modeT:2,sit:1,face,interaction}, 2);
+      assert.equal(state.motion.seatedArticulated,false);
+      assert.equal(state.alpha.sit_full,0);
+      assert.equal(state.alpha.arm_r,1);
+      assert.ok(Math.abs(state.deformers.body.ty) < 1);
+      assert.equal(state.deformers.leg_l.ty,0);
+      assert.equal(state.deformers.leg_r.ty,0);
+    }
+  }
+});
+
 test('seated gestures and expressions animate real parts without lifting the feet', () => {
   const seat = {mode:'sit',modeT:2,sit:1};
   for (const face of ['neutral','content','sleepy']) {

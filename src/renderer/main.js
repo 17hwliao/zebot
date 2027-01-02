@@ -145,6 +145,7 @@ let xingyinFigure = null;
 let xingyinModule = null;
 let zenbotFigure = null;
 let activeZenbotRenderer = null;
+let unavailableRenderer = null;
 let motionControls = null;
 let requestedMotion = null;
 let desiredExpression = null;
@@ -449,6 +450,11 @@ async function createZenbotSpriteFor(skin) {
   return bindPhysics(await create({ baseUrl: ZENBOT_BASE, skin, calibration: { ...calibration }, calibrate: CALIBRATE }));
 }
 
+function mountedPreference(requested, actual) {
+  unavailableRenderer = requested !== 'auto' && requested !== actual ? requested : null;
+  return requested === 'auto' ? requested : actual;
+}
+
 function targetEngine(next) {
   if (next.zenbotRenderer === 'auto') {
     return character.zenbotRenderer === 'auto' && activeZenbotRenderer ? activeZenbotRenderer : 'rig';
@@ -581,13 +587,15 @@ async function mountZenbot(next, { notify = false, fallback = false } = {}) {
     character = {
       ...next,
       figure: 'zenbot',
+      zenbotRenderer: mountedPreference(next.zenbotRenderer, figure.renderer),
       label: next.label || figure.skinMeta?.label || ZENBOT_LABEL,
       accent: figure.accent ?? next.accent,
     };
     applyFigureTheme(figure);
     finishMount();
     motionControls?.syncCharacter(character);
-    if (notify) showTransientBubble(`已换上：${character.label}`, 'info', 1200);
+    if (unavailableRenderer) showTransientBubble('精灵加载失败，已切换至 Rig', 'warn', 2000);
+    else if (notify) showTransientBubble(`已换上：${character.label}`, 'info', 1200);
     return true;
   } catch (error) {
     console.error('[codex-pet] failed to create zenbot; falling back to terminal bot', error);
@@ -642,7 +650,7 @@ async function switchCharacter(next) {
       character = selected;
       const version = ++characterVersion;
       let switched = true;
-      if (skin && skin !== zenbotFigure.skin) {
+      if (skin) {
         switched = typeof zenbotFigure.setSkin === 'function'
           ? Boolean(await zenbotFigure.setSkin(skin))
           : false;
@@ -1031,10 +1039,16 @@ window.pet?.onUpdate(receiveUpdate);
 window.pet?.onMotion((word) => { requestedMotion = word; });
 window.pet?.onControl(control => controls.push(control));
 window.pet?.onHitReset?.(() => { hit = false; });
-window.pet?.onCharacter((next) => {
+function receiveCharacter(next) {
   if (!body) {
     pendingCharacter = next;
     return;
+  }
+  // The main process keeps the requested preference. Only retry an unavailable
+  // renderer on an explicit selection, not on every palette change.
+  if (next.rendererRequested) unavailableRenderer = null;
+  else if (unavailableRenderer && next.zenbotRenderer === unavailableRenderer && activeZenbotRenderer) {
+    next = { ...next, zenbotRenderer: activeZenbotRenderer };
   }
   const hotSwap = mountedFigure === 'zenbot' && next.figure === 'zenbot' && zenbotFigure
     && targetEngine(next) === activeZenbotRenderer;
@@ -1043,8 +1057,9 @@ window.pet?.onCharacter((next) => {
     restoreKitDrawing();
     handOff(body.pet.x, body.pet.facing, body.pet.fy);
   }
-  void switchCharacter(next);
-});
+  return switchCharacter(next);
+}
+window.pet?.onCharacter(receiveCharacter);
 
 async function initializeCharacter() {
   characterVersion += 1;
@@ -1070,6 +1085,7 @@ async function initializeCharacter() {
     if (initialFigure === 'zenbot') {
       zenbotFigure = figure;
       activeZenbotRenderer = figure.renderer;
+      character.zenbotRenderer = mountedPreference(character.zenbotRenderer, figure.renderer);
       xingyinFigure = null;
       mountedFigure = 'zenbot';
     } else {
@@ -1115,7 +1131,7 @@ async function initializeCharacter() {
   if (pendingCharacter) {
     const next = pendingCharacter;
     pendingCharacter = null;
-    await switchCharacter(next);
+    await receiveCharacter(next);
   }
   if (acceptance) {
     body.setRoam('off');

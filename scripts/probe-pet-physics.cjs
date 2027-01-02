@@ -70,6 +70,9 @@ async function run() {
   const idleDelay = PetStateMachine.prototype.idleDelay;
   PetStateMachine.prototype.idleDelay = () => Infinity;
   app.once('will-quit', () => { PetStateMachine.prototype.idleDelay = idleDelay; });
+  // Exercise a temporary CLI override without touching the user's preferences.
+  await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({character:{zenbotRenderer:'sprite'}}), {flag:'wx'});
+  process.argv.push('--zenbot-rig');
   await import(pathToFileURL(path.join(root, 'src/main/main.js')).href);
   let win;
   const evalPet = code => win.webContents.executeJavaScript(code);
@@ -182,7 +185,7 @@ async function run() {
     // On Windows a transparent compositor surface can be empty during its first copy.
     // Request a fresh paint and only accept a populated frame in the same phase.
     let image, pixels, opaque;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 6; attempt++) {
       win.webContents.invalidate();
       // SVG image href changes need a paint and a compositor swap. One RAF
       // can still copy the previous picture even when the filename is new.
@@ -194,6 +197,10 @@ async function run() {
       opaque = 0;
       for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 80) opaque++;
       if (opaque > 800 && opaque < pixels.length / 4) break;
+      const live = await snapshot();
+      assert.equal(live.phase, snap.phase, name);
+      rect.x = Math.max(0, Math.min(W - w, Math.round(live.hit[0].x - w / 2)));
+      rect.y = Math.max(0, Math.min(H - h, Math.round(live.hit[0].y - h * (snap.parachute.open ? .58 : .53))));
     }
     const after = await snapshot();
     assert.equal(after.phase, snap.phase, name);
@@ -570,6 +577,7 @@ async function run() {
   const stored = JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8'));
   assert.equal(stored.window.petGravity,.5);
   assert.equal(stored.character.skin,canopy.skin);
+  assert.equal(stored.character.zenbotRenderer, 'sprite', 'skin selection persisted a CLI override');
   evidence.toss = { skin:canopy.skin, gravity:canopy.gravity, launchVy:launchByAgent.vy,
     canopy:canopy.parachute.canopyId, open:canopy.parachute.open,
     slider:await inChat("document.querySelector('#gravity-reading').value") };
@@ -699,6 +707,34 @@ async function run() {
   }
 
   await comparePoses('rig');
+  // Break only the Sprite manifest request. A palette change must reuse the
+  // recovered canvas, while an explicit retry must still be allowed.
+  await evalPet(`(() => {
+    window.__beforeFallback = document.querySelector('#petG canvas');
+    window.__manifestAttempts = 0;
+    window.__originalFetch = window.fetch;
+    window.fetch = (url, options) => {
+      if (String(url).endsWith('/zenbot/manifest.json')) {
+        window.__manifestAttempts++;
+        return Promise.resolve(new Response(null, {status:404}));
+      }
+      return window.__originalFetch(url, options);
+    };
+  })()`);
+  const select = patch => evalPet('window.pet.selectCharacter(' + JSON.stringify({figure:'zenbot', ...patch}) + ')');
+  const alternate = end.skin === 'aurora-default' ? 'crimson' : 'aurora';
+  try {
+    assert.ok((await select({zenbotRenderer:'sprite', skin:alternate})).ok);
+    await until(s => s.renderer === 'rig' && s.skin === alternate + '-default' && s.stats.draws > 3, 'Sprite fallback');
+    assert.ok(await evalPet("!!(window.__recovered = document.querySelector('#petG canvas')) && window.__recovered !== window.__beforeFallback"));
+    assert.ok((await select({skin:end.skin})).ok);
+    await until(s => s.skin === end.skin && s.renderer === 'rig', 'palette after fallback');
+    assert.equal(await evalPet('window.__manifestAttempts'), 1);
+    assert.ok(await evalPet("window.__recovered === document.querySelector('#petG canvas')"));
+    evidence.fallbackHotSwap = true;
+  } finally {
+    await evalPet('window.fetch = window.__originalFetch; delete window.__originalFetch; delete window.__recovered; delete window.__beforeFallback');
+  }
   replies.set('使用精灵', { renderer:'sprite' });
   replies.set('使用骨骼', { renderer:'rig' });
   await ask('使用精灵');

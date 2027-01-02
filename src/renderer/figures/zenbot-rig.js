@@ -1100,7 +1100,7 @@ export async function createZenbotRigFigure(options = {}) {
       lastArticulated = displayTime;
       foldSeatedKnees(states);
     }
-    else if (frame.mode !== 'sit' || turnK || frame.gesture) lastArticulated = -Infinity;
+    else if (frame.mode !== 'sit' || frame.interaction || turnK || frame.gesture) lastArticulated = -Infinity;
     else if (states.alpha?.sit_full === 1 && displayTime - lastArticulated < .12) {
       const progress = (displayTime - lastArticulated) / .12;
       const weight = progress * progress * (3 - 2 * progress);
@@ -1108,7 +1108,7 @@ export async function createZenbotRigFigure(options = {}) {
     }
     const seated = states.alpha?.sit_full > .5;
     const root = seated ? states[adapted.deformerMapping?.sit_full ?? 'sit_full'] : states[bodyKey];
-    motionStats = { motion: selection, seated: seated || frame.mode === 'sit', seatedArticulated, turning: turnK > 0, sx: root?.sx, sy: root?.sy, tilt: root?.a,
+    motionStats = { motion: selection, seated: seated || (!frame.interaction && frame.mode === 'sit'), seatedArticulated, turning: turnK > 0, sx: root?.sx, sy: root?.sy, tilt: root?.a,
       sitAlpha: states.alpha?.sit_full, armAlpha: states.alpha?.arm_r, faceAlpha: states.alpha?.face_base,
       armR: states.arm_r?.a, headX: states.head?.tx, headA: states.head?.a, bodyY: states[bodyKey]?.ty,
       legY: states.leg_r?.ty, gestureK: frame.gesture?.k,
@@ -1196,8 +1196,8 @@ export async function createZenbotRigFigure(options = {}) {
   async function setSkin(nextSkinId) {
     if (disposed || state !== 'ready') return false;
     const target = resolveZenbotRigSkin(nextSkinId, manifest);
-    if (target.id === activeSkin.id) return true;
     const seq = ++skinSeq;
+    if (target.id === activeSkin.id) return true;
 
     const exprId = manifest.expressions[currentExpression.id] ? currentExpression.id : 'neutral';
     const exprEntry = manifest.expressions[exprId] ?? manifest.expressions.neutral;

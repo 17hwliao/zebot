@@ -55,9 +55,9 @@ export function chooseZenbotExpression(face, aliases = {}) {
   return ZENBOT_EXPRESSION_IDS.includes(resolved) ? resolved : 'neutral';
 }
 
-export function spritePose(frame, turning = false) {
+export function spritePose(frame, turning = false, aliases = {}) {
   const { mode, interaction: i, explicitExpression } = frame;
-  const expression = chooseZenbotExpression(explicitExpression ?? i?.face ?? frame.face);
+  const expression = chooseZenbotExpression(explicitExpression ?? i?.face ?? frame.face, aliases);
   if (i) {
     let motion = null;
     if (i.kind === 'held') {
@@ -326,6 +326,16 @@ export async function createZenbotFigure(options = {}) {
       entry.width = img.naturalWidth;
       entry.height = img.naturalHeight;
       entry.ready = true;
+      // Only evict decoded, off-stage images. Removing src during decode
+      // aborts the request and would mark a valid frame permanently failed.
+      if (cache.size > IMAGE_CACHE_LIMIT) {
+        for (const [key, item] of cache) {
+          if (!item.ready || key === active.url || key === other.url) continue;
+          item.img.removeAttribute('src');
+          cache.delete(key);
+          if (cache.size <= IMAGE_CACHE_LIMIT) break;
+        }
+      }
       return entry;
     }).catch(error => {
       cache.delete(url);
@@ -337,11 +347,6 @@ export async function createZenbotFigure(options = {}) {
       failedFrames.add(url);
       throw error;
     });
-    if (cache.size > IMAGE_CACHE_LIMIT) {
-      const oldest = cache.keys().next().value;
-      cache.get(oldest).img.removeAttribute('src');
-      cache.delete(oldest);
-    }
     return entry.promise;
   }
 
@@ -447,7 +452,7 @@ export async function createZenbotFigure(options = {}) {
     const turn = clamp((t-turnStart) / Math.max(.001,manifest.timing.turnMs/1000), 0, 1);
     const faceName = frame.face ?? face;
     const resting = frame.mode === 'sit' && faceName === 'content';
-    const pose = spritePose({...frame, face:resting ? 'neutral' : chooseZenbotExpression(faceName, manifest.expressionAliases)}, turn < 1);
+    const pose = spritePose({...frame, face:resting ? 'neutral' : faceName}, turn < 1, manifest.expressionAliases);
     // Kit mirrors its parent group through zero. The authored turn already
     // contains the perspective change, so keep only the sign of that mirror.
     const width = Math.abs(frame.facing);

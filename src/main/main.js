@@ -475,9 +475,9 @@ function characterEvent() {
   };
 }
 
-function sendCharacter() {
+function sendCharacter(rendererRequested) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.webContents.send('pet:character', characterEvent());
+  mainWindow.webContents.send('pet:character', { ...characterEvent(), rendererRequested });
 }
 
 function menuState(surface) {
@@ -965,7 +965,8 @@ function applyCharacterSelection(patch = {}, { persist = true } = {}) {
             figure: next.figure,
             skin: next.skin,
             skins: nextSkins,
-            zenbotRenderer: next.zenbotRenderer,
+            // Skin-only changes must not persist a temporary CLI override.
+            zenbotRenderer: patch.zenbotRenderer ?? config.character.zenbotRenderer,
             calibration: normalizeCalibration(next.calibration),
           },
         };
@@ -975,7 +976,7 @@ function applyCharacterSelection(patch = {}, { persist = true } = {}) {
 
       characterState = next;
       rebuildTrayMenu();
-      sendCharacter();
+      sendCharacter(patch.zenbotRenderer != null);
       return { ok: true, character: characterEvent() };
     } catch (error) {
       console.error('[codex-pet] character selection failed; restored previous state', error);
