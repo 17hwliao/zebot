@@ -52,8 +52,8 @@ test('shipped zenbot manifest validates with 19 expressions and 18 motions', () 
   assert.deepEqual(manifest.defaults.hit, [128, 118, 142]);
   assert.deepEqual(Object.keys(manifest.expressions), ZENBOT_EXPRESSION_IDS);
   assert.deepEqual(Object.keys(manifest.motions), ZENBOT_MOTION_IDS);
-  assert.equal(listZenbotAssets(manifest).length, 37);
-  assert.equal(new Set(listZenbotAssets(manifest)).size, 37);
+  assert.equal(listZenbotAssets(manifest).length, 54);
+  assert.equal(new Set(listZenbotAssets(manifest)).size, 54);
 });
 
 test('every zenbot sprite exists as an RGBA PNG', () => {
@@ -65,11 +65,11 @@ test('every zenbot sprite exists as an RGBA PNG', () => {
   }
 });
 
-test('motion normalization records the generated scale drift and turn offset', () => {
+test('motion normalization records the scale and centered turn frames', () => {
   const manifest = validateZenbotManifest(rawManifest());
   assert.equal(manifest.motions.hop.scale, 1.24);
   assert.equal(manifest.motions.flap.scale, 1.18);
-  assert.equal(manifest.motions.turn.offsetX, 10);
+  assert.equal(manifest.motions.turn.offsetX, 0);
   assert.equal(manifest.motions.sit.lasting, true);
   assert.equal(manifest.motions.sleep.lasting, true);
   assert.equal(manifest.motions.walk.seconds, 12);
@@ -83,7 +83,7 @@ test('expression aliases resolve body poses that zenbot does not draw separately
   assert.equal(manifest.expressionAliases.dragged, 'scared');
   assert.equal(manifest.expressionAliases.run, 'determined');
   assert.equal(resolveZenbotAsset(manifest, 'expression', 'happy').file, 'expressions/happy.png');
-  assert.equal(resolveZenbotAsset(manifest, 'motion', 'flap').file, 'motions/flap.png');
+  assert.equal(resolveZenbotAsset(manifest, 'motion', 'flap').file, 'motions/flap-0.png');
 });
 
 test('a missing motion is dropped when disk availability is known', () => {
@@ -164,4 +164,27 @@ test('sprite frames, palettes and timing are normalized and reject unsafe inputs
     assert.throws(() => validateZenbotManifest({...raw,skins:{qwen:skin}}));
   }
   assert.throws(() => validateZenbotManifest({...raw,timing:{poseSnapMs:-1}}));
+});
+
+test('all 22 animation frames are centered RGBA assets with the intended cadence', () => {
+  const raw = rawManifest();
+  const manifest = validateZenbotManifest(raw, { availableFiles: availableFiles() });
+  assert.equal(Object.hasOwn(raw.motions.turn, 'offsetX'), false);
+  for (const [id, fps] of Object.entries({ walk: 8, run: 12, dance: 5.5, flap: 10, turn: 10 })) {
+    const asset = manifest.motions[id];
+    const frames = Array.from({ length: id === 'dance' ? 6 : 4 }, (_, i) => 'motions/' + id + '-' + i + '.png');
+    assert.deepEqual(asset.frames, frames);
+    assert.equal(raw.motions[id].file, frames[0]);
+    assert.equal(asset.fps, fps);
+    assert.equal(asset.loop, id !== 'turn');
+    assert.ok(manifest.timing.preload.includes('motion:' + id));
+    for (const file of frames) assert.deepEqual(pngInfo(file), { width: 558, height: 704, rgba: true }, file);
+  }
+});
+
+test('explicit loop flags take priority over motion defaults in both directions', () => {
+  const raw = rawManifest();
+  raw.motions.walk.loop = false;
+  assert.equal(validateZenbotManifest(raw).motions.walk.loop, false);
+  assert.equal(validateZenbotManifest(raw).motions.flap.loop, true);
 });

@@ -28,3 +28,11 @@ test('opt-in portable sprite assets include exactly the manifest and runtime PNG
     assert.equal(skip(asset), true, asset);
   }
 });
+
+test('numbered PNG frames are opt-in sprite resources', () => {
+  for (const name of ['dance-5.png', 'walk-2.png']) {
+    const file = 'assets/characters/zenbot/motions/' + name;
+    assert.equal(shouldSkip(file), true);
+    assert.equal(shouldSkip(file, { includeSprite: true }), false);
+  }
+});

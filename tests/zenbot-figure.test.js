@@ -115,7 +115,7 @@ async function mount(reducedMotion = false) {
     setAttribute(k,v) { this.attrs.set(k,v); }
     removeAttribute(k) { this.attrs.delete(k); }
     remove() {}
-    append(...children) { children.forEach(c => { c.parentNode=this; }); }
+    append(...children) { this.firstChild ??= children[0]; children.forEach(c => { c.parentNode=this; }); }
     async decode() { this.naturalWidth=1117; this.naturalHeight=1409; }
   }
   const document = {createElementNS:()=>new Node(),createElement:()=>new Node(),
@@ -125,7 +125,7 @@ async function mount(reducedMotion = false) {
   const f = await createZenbotFigure({document,manifest,reducedMotion});
   const root = new Node();
   const draw = (t,frame) => { f.draw(root,'neutral',{t,...frame}); return f.stats; };
-  return {idle,f,draw};
+  return {idle,f,draw,root};
 }
 
 test('crossfade, pose snap, overlays, predecode cancellation, palettes and frame sequencing', async () => {
@@ -158,4 +158,97 @@ test('crossfade, pose snap, overlays, predecode cancellation, palettes and frame
     assert.equal(f.stats.cachedImages,0);
     assert.equal(f.setSkin('crimson'),false);
   }
+});
+
+test('preloadWord decodes a complete clip and idle batches keep the entire library resident', async () => {
+  const { idle, f } = await mount();
+  const before = f.stats.decodedImages;
+  await f.preloadWord('dance');
+  assert.equal(f.stats.decodedImages, before + 6);
+  while (idle.size) {
+    const batch = idle.values().next().value;
+    idle.delete(batch);
+    batch();
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  // The test fixture replaces one still (wave) with a two-frame clip.
+  assert.equal(f.stats.cachedImages, 60);
+  assert.equal(f.stats.decodedImages, 60);
+  assert.equal(f.stats.pendingIdle, false);
+  f.dispose();
+});
+
+test('gait phase drives both strides independent of clock with direct single-layer swaps', async () => {
+  for (const mode of ['walk', 'run']) {
+    const { f, draw } = await mount();
+    await f.preloadWord(mode);
+    draw(0, { mode, gaitPhase: 0 });
+    for (const [i, gaitPhase] of [.25, .5, -.25, 1, 3.25, 5.5].entries()) {
+      const s = draw(.1 + i, { mode, gaitPhase });
+      assert.equal(s.frameIndex, (i + 1) % 4);
+      assert.ok(s.file.endsWith(mode + '-' + s.frameIndex + '.png'));
+      assert.equal(s.activeFrames, 1);
+      assert.equal(s.transitionMode, 'direct');
+    }
+    assert.equal(draw(6.2, { mode }).frameIndex, Math.floor(6.2 * (mode === 'walk' ? 8 : 12)) % 4);
+    f.dispose();
+  }
+});
+
+test('turn follows facing progress with light compression, dance loops six distinct poses', async () => {
+  const { f, draw } = await mount();
+  await Promise.all(['turn', 'dance'].map(id => f.preloadWord(id)));
+  draw(0, { facing: 1 });
+  for (let i = 0; i < 4; i++) {
+    const s = draw(1 + i * .11, { facing: -1 });
+    assert.equal(s.frameIndex, i);
+    assert.ok(s.file.endsWith('turn-' + i + '.png'));
+    assert.ok(s.sx > .87 && s.activeFrames === 1);
+    if (i) assert.equal(s.transitionMode, 'direct');
+  }
+  for (let i = 0; i < 13; i++) {
+    const s = draw(2 + (i ? i + .01 : 0) / 5.5, { mode: 'dance' });
+    assert.ok(s.file.endsWith('dance-' + i % 6 + '.png'));
+    assert.ok(Math.abs(s.tilt) <= 1.1 && s.activeFrames === 1);
+    if (i) assert.equal(s.transitionMode, 'direct');
+  }
+  assert.equal(f.groupTilt('dance', 7, 0), 0);
+  f.dispose();
+});
+
+test('gesture flap follows 2.5 strokes and parachute flap uses the clock', async () => {
+  const { f, draw } = await mount();
+  await f.preloadWord('flap');
+  for (let i = 0; i < 10; i++) {
+    const s = draw(i * .17, { gesture: { kind: 'flap', k: (i + .25) / 10 } });
+    assert.equal(s.frameIndex, i % 4);
+    assert.equal(s.activeFrames, 1);
+    if (i) assert.equal(s.transitionMode, 'direct');
+  }
+  draw(2, { mode: 'idle' });
+  for (let i = 0; i < 9; i++) {
+    const s = draw(3 + i * .101, { interaction: { kind: 'air', fallBlend: 1 } });
+    assert.ok(s.file.endsWith('flap-' + i % 4 + '.png'));
+    assert.equal(s.activeFrames, 1);
+    if (i) assert.equal(s.transitionMode, 'direct');
+  }
+  f.dispose();
+});
+
+test('the sprite counters the kit mirror and takeoff squash without affecting parachute scale', async () => {
+  const { f, draw, root } = await mount();
+  await Promise.all(['turn', 'flap'].map(id => f.preloadWord(id)));
+  draw(0, { facing: 1 });
+  draw(.1, { facing: -.125 });
+  assert.match(root.firstChild.getAttribute('transform'), /scale\(8 1\)/);
+  root.transform = { baseVal: { numberOfItems: 1, getItem: () => ({
+    type: 3, SVG_TRANSFORM_SCALE: 3, matrix: { a: -1.2, d: .8 },
+  }) } };
+  draw(1, { facing: -1, gesture: { kind: 'flap', k: .12 } });
+  const [, x, y] = root.firstChild.getAttribute('transform').match(/scale\((\S+) ([\d.]+)\)/);
+  assert.ok(Math.abs(1.5 * x / y - 1.08) < .0001);
+  assert.ok(Math.abs(x * y - 1) < .0001);
+  draw(2, { facing: -1, interaction: { kind: 'air', fallBlend: 1 } });
+  assert.equal(root.firstChild.getAttribute('transform'), undefined);
+  f.dispose();
 });

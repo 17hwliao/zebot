@@ -537,3 +537,30 @@ test('motion resolution follows contract priority and facing-change fallback', (
     'nod',
   );
 });
+
+test('dance alternates overhead accents, a central dip and a two-arm jump', () => {
+  const pose = p => evaluateZenbotRig({ mode: 'dance', modeT: p * 3.4 }, p * 3.4).deformers;
+  const right = pose(.17), dip = pose(.375), left = pose(.62), jump = pose(.84);
+  assert.ok(Math.abs(right.arm_r.a) - Math.abs(right.arm_l.a) > 80);
+  assert.ok(Math.abs(left.arm_l.a) - Math.abs(left.arm_r.a) > 80);
+  assert.ok(right.leg_r.ty < right.leg_l.ty && left.leg_l.ty < left.leg_r.ty);
+  assert.ok(dip.body.ty > 4 && dip.head.a > 5 && dip.body.sy < 1);
+  assert.ok(jump.body.ty < -10 && jump.arm_l.a > 90 && jump.arm_r.a < -90);
+});
+
+test('flap alternates kick height through large wing strokes', () => {
+  const pose = seconds => evaluateZenbotRig({ gesture: { kind: 'flap', k: seconds / 1.5 } }, seconds).deformers;
+  const left = pose(.75), right = pose(7 / 12);
+  assert.ok(left.leg_l.ty < left.leg_r.ty - 5);
+  assert.ok(right.leg_r.ty < right.leg_l.ty - 5);
+  const strokes = Array.from({ length: 25 }, (_, i) => pose(.6 + i / 100).arm_l.a);
+  assert.ok(Math.max(...strokes) - Math.min(...strokes) > 70);
+});
+
+test('turn lifts the lead foot and then the trailing foot before planting both', () => {
+  const pose = p => evaluateZenbotRig({ mode: 'idle' }, 0, { turn: true, motionT: p * .4 }).deformers;
+  const first = pose(.325), second = pose(.635), end = pose(1);
+  assert.ok(first.leg_l.ty < first.leg_r.ty - 4);
+  assert.ok(second.leg_r.ty < second.leg_l.ty - 4);
+  assert.ok(Math.abs(end.leg_l.ty) < .01 && Math.abs(end.leg_r.ty) < .01);
+});

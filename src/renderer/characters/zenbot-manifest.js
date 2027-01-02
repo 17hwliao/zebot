@@ -203,7 +203,7 @@ function normalizeAsset(value, path) {
     if (!Array.isArray(raw.frames) || !raw.frames.length) fail(path, 'frames must be a nonempty array');
     asset.frames = raw.frames.map(file => assetFile(file, path + '.frames'));
     asset.fps = 12;
-    asset.loop = /\.(walk|run|dance|sleep|sit)$/.test(path);
+    asset.loop = raw.loop ?? /\.(walk|run|dance|sleep|sit)$/.test(path);
   }
   if (raw.fps !== undefined) asset.fps = positiveNumber(raw.fps, path + '.fps');
   if (raw.loop !== undefined && typeof raw.loop !== 'boolean') fail(path, 'loop must be boolean');

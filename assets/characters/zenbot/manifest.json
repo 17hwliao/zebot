@@ -27,6 +27,10 @@
       "motion:look",
       "motion:wave",
       "motion:walk",
+      "motion:run",
+      "motion:turn",
+      "motion:flap",
+      "motion:dance",
       "motion:jump"
     ]
   },
@@ -67,19 +71,39 @@
     "jump": { "file": "motions/jump.png", "seconds": 1.2 },
     "hop": { "file": "motions/hop.png", "seconds": 0.9, "scale": 1.24 },
     "look": { "file": "motions/look.png", "seconds": 2.7 },
-    "turn": { "file": "motions/turn.png", "seconds": 0.4, "offsetX": 10 },
+    "turn": {
+      "file": "motions/turn-0.png",
+      "frames": ["motions/turn-0.png", "motions/turn-1.png", "motions/turn-2.png", "motions/turn-3.png"],
+      "fps": 10, "loop": false, "seconds": 0.4
+    },
     "nod": { "file": "motions/nod.png", "seconds": 0.8 },
     "shake": { "file": "motions/shake.png", "seconds": 0.8 },
     "spin": { "file": "motions/spin.png", "seconds": 0.8 },
     "sit": { "file": "motions/sit.png", "seconds": 0.8, "lasting": true },
     "sleep": { "file": "motions/sleep.png", "seconds": 0.8, "lasting": true },
     "dizzy": { "file": "motions/dizzy.png", "seconds": 3.2 },
-    "walk": { "file": "motions/walk.png", "seconds": 12 },
-    "run": { "file": "motions/run.png", "seconds": 12 },
+    "walk": {
+      "file": "motions/walk-0.png",
+      "frames": ["motions/walk-0.png", "motions/walk-1.png", "motions/walk-2.png", "motions/walk-3.png"],
+      "fps": 8, "loop": true, "seconds": 12
+    },
+    "run": {
+      "file": "motions/run-0.png",
+      "frames": ["motions/run-0.png", "motions/run-1.png", "motions/run-2.png", "motions/run-3.png"],
+      "fps": 12, "loop": true, "seconds": 12
+    },
     "wave": { "file": "motions/wave.png", "seconds": 1.7 },
     "bow": { "file": "motions/bow.png", "seconds": 1.7 },
     "shiver": { "file": "motions/shiver.png", "seconds": 1.9 },
-    "flap": { "file": "motions/flap.png", "seconds": 1.5, "scale": 1.18 },
-    "dance": { "file": "motions/dance.png", "seconds": 3.4 }
+    "flap": {
+      "file": "motions/flap-0.png",
+      "frames": ["motions/flap-0.png", "motions/flap-1.png", "motions/flap-2.png", "motions/flap-3.png"],
+      "fps": 10, "loop": true, "seconds": 1.5, "scale": 1.18
+    },
+    "dance": {
+      "file": "motions/dance-0.png",
+      "frames": ["motions/dance-0.png", "motions/dance-1.png", "motions/dance-2.png", "motions/dance-3.png", "motions/dance-4.png", "motions/dance-5.png"],
+      "fps": 5.5, "loop": true, "seconds": 3.4
+    }
   }
 }

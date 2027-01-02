@@ -519,11 +519,16 @@ function applyTurn(target, elapsed) {
   const lead = bell((p - .14) / .52) - .25 * rebound;
   const trail = bell((p - .34) / .52) - .22 * rebound;
   addDeformer(target, 'body', body);
-  addDeformer(target, 'chest', { a: 3 * stride, sx: 1 - .08 * stride });
-  addDeformer(target, 'head', { a: 5 * lead - wind, tx: 4 * lead });
+  addDeformer(target, 'chest', { a: 5 * stride - 2 * rebound, sx: 1 - .12 * stride, tx: 2 * stride });
+  addDeformer(target, 'head', { a: 7 * lead - 2 * wind, tx: 5 * lead, ty: -1.2 * lead });
   for (const [side, sign] of [['l', 1], ['r', -1]]) {
-    addDeformer(target, 'arm_' + side, { a: sign * (12 * stride - 4 * wind), tx: sign * 2 * stride });
-    addDeformer(target, 'leg_' + side, { a: sign * 7 * stride, ty: -2 * bell((p - .25 + sign * .08) / .48) });
+    const step = bell((p - (sign > 0 ? .12 : .43)) / .41);
+    addDeformer(target, 'arm_' + side, {
+      a: sign * (17 * stride - 5 * wind) + 6 * trail, tx: sign * 3 * stride, ty: -2 * trail,
+    });
+    addDeformer(target, 'leg_' + side, {
+      a: sign * (7 * stride + 4 * step), ty: -5 * step, tx: 2 * sign * step,
+    });
   }
   addDeformer(target, 'hair_back', { a: 3.8 * trail, tx: -4 * trail });
   addDeformer(target, 'skirt', { a: 4 * trail, tx: -2 * trail });
@@ -721,8 +726,12 @@ function applyGait(target, elapsed, options, run) {
     tx: (run ? 0.8 : 0.4) * s2 * weight,
     ty: (run ? 2.4 : 1.2) * Math.abs(s) * weight,
   });
-  addDeformer(target, 'chest', { a: (run ? 2.2 : 0.7) * weight, tx: -0.4 * s2 * weight });
-  addDeformer(target, 'head', { a: -(run ? 4.2 : 1.5) * weight, ty: 0.4 * Math.abs(s) * weight });
+  // Counter-rotate the shoulders against the stride. Keep foot placement
+  // and the kit's opposite arm swing locked to the same phase.
+  const twist = (run ? 1.8 : .95) * Math.sin(phase - .25) * weight;
+  addDeformer(target, 'chest', { a: (run ? 2.2 : .7) * weight + twist, tx: -.4 * s2 * weight });
+  addDeformer(target, 'head', { a: -(run ? 4.2 : 1.5) * weight - .6 * twist,
+    ty: (.4 * Math.abs(s) - (run ? .9 : .45) * s2) * weight });
   addDeformer(target, 'arm_l', { a: -angles[0] * 0.5 });
   addDeformer(target, 'arm_r', { a: -angles[1] * 0.5 });
   addDeformer(target, 'hair_back', { a: (run ? 3.1 : 2.2) * Math.sin(phase - 0.55) * weight });
@@ -741,22 +750,27 @@ function applyGait(target, elapsed, options, run) {
 
 function applyDance(target, elapsed, options) {
   const p = clamp(elapsed / 3.4, 0, 1);
-  const amplitude = smoothstep(0, 0.25, p) * (1 - smoothstep(2.8 / 3.4, 1, p));
-  const phaseOffset = finite(options.phase, 0);
-  const phase = TAU * (phaseOffset + 1.1 * elapsed);
-  const s = Math.sin(phase);
-  const c = Math.cos(phase);
-  const beat = Math.sin(phase * 2) * amplitude;
-  addDeformer(target, 'body', { a: 1.4 * beat + 4.8 * s * amplitude, tx: 2.2 * Math.sin(phase * 0.5) * amplitude, ty: -1.4 * Math.abs(s) * amplitude });
-  addDeformer(target, 'chest', { a: -2 * beat - 2.5 * s * amplitude, tx: 1.1 * c * amplitude });
-  addDeformer(target, 'head', { a: .9 * beat + 3.1 * Math.sin(phase + 0.4) * amplitude, ty: 0.8 * Math.abs(c) * amplitude });
-  addDeformer(target, 'arm_l', { a: 7 * beat + (14 + 18 * c) * amplitude });
-  addDeformer(target, 'arm_r', { a: -7 * beat + (-14 + 18 * c) * amplitude });
-  addDeformer(target, 'hair_back', { ty: beat, a: 3.2 * Math.sin(phase - 0.5) * amplitude });
-  addDeformer(target, 'skirt', { tx: beat, a: -3.7 * Math.sin(phase - 0.65) * amplitude });
-  addDeformer(target, 'leg_l', { tx: 2 * beat, a: -18 * s * amplitude, ty: -2.3 * Math.max(0, c) * amplitude });
-  addDeformer(target, 'leg_r', { a: 18 * s * amplitude, ty: -2.3 * Math.max(0, -c) * amplitude });
-  return { phase: wrap(phaseOffset + 1.1 * elapsed, 1), phaseRadians: wrap(phase, TAU), cadence: 1.1, step: s >= 0 ? 0 : 1 };
+  const amplitude = smoothstep(0, .08, p) * (1 - smoothstep(.92, 1, p));
+  // Overlapping accents keep a supporting foot while shifting weight.
+  const right = bell(p / .34);
+  const dip = bell((p - .22) / .31);
+  const left = bell((p - .45) / .34);
+  const jump = bell((p - .71) / .26);
+  const land = bell((p - .92) / .08);
+  const side = right - left;
+  const beat = 4 * p + finite(options.phase, 0);
+  const swing = Math.sin(TAU * beat) * amplitude;
+  addDeformer(target, 'body', { a: 4 * side, tx: 5 * side, ty: 6 * dip - 13 * jump + 3 * land,
+    sy: 1 - .055 * dip + .03 * jump - .035 * land });
+  addDeformer(target, 'chest', { a: -6 * side + 2 * swing, tx: 1.4 * side });
+  addDeformer(target, 'head', { a: 5 * side + 7 * dip - 3 * jump, ty: 2 * dip - jump });
+  addDeformer(target, 'arm_l', { a: 112 * left - 16 * right + 24 * dip + 103 * jump, tx: 3 * right });
+  addDeformer(target, 'arm_r', { a: -112 * right + 16 * left - 24 * dip - 103 * jump, tx: -3 * left });
+  addDeformer(target, 'leg_l', { a: 15 * left + 5 * dip + 12 * jump, ty: -4 * left - 3 * jump });
+  addDeformer(target, 'leg_r', { a: -15 * right - 5 * dip - 12 * jump, ty: -4 * right - 3 * jump });
+  addDeformer(target, 'hair_back', { ty: swing - 3 * jump, a: -3 * side + swing });
+  addDeformer(target, 'skirt', { ty: -2 * jump, a: 3 * side - 1.2 * swing });
+  return { phase: wrap(beat, 1), phaseRadians: wrap(beat, 1) * TAU, cadence: 4 / 3.4, step: side >= 0 ? 0 : 1 };
 }
 
 function applyWave(target, elapsed) {
@@ -804,15 +818,18 @@ function applyFlap(target, elapsed) {
   const air = Math.sin(Math.PI * clamp((p - 0.16) / 0.69, 0, 1));
   const settle = bell(clamp((p - 0.85) / 0.25, 0, 1)) * (1 - smoothstep(0.92, 1, p));
   const flutter = Math.sin(elapsed * TAU * 4.5);
-  addDeformer(target, 'body', { ty: 4 * crouch - 23 * air + 2 * settle, sy: 1 - 0.1 * crouch - 0.06 * settle + 0.02 * air });
-  addDeformer(target, 'chest', { a: 1.8 * air, ty: -0.8 * air });
-  addDeformer(target, 'head', { a: -2.2 * air, ty: (.7 + flutter) * air });
-  addDeformer(target, 'arm_l', { a: (52 + 30 * flutter) * air });
-  addDeformer(target, 'arm_r', { a: (-52 - 30 * flutter) * air });
-  addDeformer(target, 'hair_back', { a: -3.2 * air });
-  addDeformer(target, 'skirt', { a: 3.6 * air + 0.8 * flutter * air });
-  addDeformer(target, 'leg_l', { a: 7 * crouch - 4 * air });
-  addDeformer(target, 'leg_r', { a: -7 * crouch + 4 * air });
+  const kick = Math.sin(elapsed * TAU * 3) * air;
+  const wing = (68 + 43 * flutter) * air;
+  addDeformer(target, 'body', { ty: 4 * crouch - (26 + 1.5 * flutter) * air + 2 * settle,
+    sy: 1 - .1 * crouch - .06 * settle + .02 * air });
+  addDeformer(target, 'chest', { a: 1.8 * air - 2 * kick, ty: -.8 * air });
+  addDeformer(target, 'head', { a: -2.2 * air + 3 * kick, ty: (.7 + 1.6 * flutter) * air });
+  addDeformer(target, 'arm_l', { a: wing + 4 * kick });
+  addDeformer(target, 'arm_r', { a: -wing + 4 * kick });
+  addDeformer(target, 'hair_back', { a: -2.4 * air + 1.2 * kick, ty: -3 * air });
+  addDeformer(target, 'skirt', { a: (2.6 + flutter) * air, ty: -2 * air });
+  addDeformer(target, 'leg_l', { a: 7 * crouch - 4 * air + 14 * kick, ty: -7 * Math.max(0, kick) });
+  addDeformer(target, 'leg_r', { a: -7 * crouch + 4 * air + 14 * kick, ty: -7 * Math.max(0, -kick) });
 }
 
 function applyMotion(target, id, elapsed, time, options, context) {

@@ -64,6 +64,12 @@ async function run() {
     await pause(320);
     return Response.json({ choices: [{ message: { content: '“正在画降落伞！”' } }] });
   };
+  // Keep random idle actions from replacing an explicit pose mid-capture.
+  // Only this isolated Electron process postpones the idle timer.
+  const { PetStateMachine } = await import(pathToFileURL(path.join(root, 'src/core/pet-state.js')).href);
+  const idleDelay = PetStateMachine.prototype.idleDelay;
+  PetStateMachine.prototype.idleDelay = () => Infinity;
+  app.once('will-quit', () => { PetStateMachine.prototype.idleDelay = idleDelay; });
   await import(pathToFileURL(path.join(root, 'src/main/main.js')).href);
   let win;
   const evalPet = code => win.webContents.executeJavaScript(code);
@@ -117,6 +123,20 @@ async function run() {
   const ids = ['zenbot-smile', 'neko-wink', 'starry-sparkle', 'sakura-shy', 'bunny-cozy'];
   assert.deepEqual(initial.parachute.canopies, ids);
 
+  async function selectCanopy(id) {
+    assert.equal(await evalPet(`window.__petPhysics.setCanopy(${JSON.stringify(id)})`), true);
+    // The frame pacer can skip multiple animation frames after a selection.
+    // Wait for the SVG itself before measuring or capturing this illustration.
+    const deadline = performance.now() + 1500;
+    let rendered;
+    do {
+      rendered = await evalPet("document.querySelector('#parachuteG .chute-canopy').dataset.canopy");
+      if (rendered === id) return;
+      await pause(16);
+    } while (performance.now() < deadline);
+    assert.equal(rendered, id, 'canopy did not render before measurement');
+  }
+
   async function checkCanopy() {
     const geometry = await evalPet(`(() => {
       const rect = selector => {
@@ -150,7 +170,7 @@ async function run() {
     assert.ok(label.width && badge.width && label.x > badge.right && label.right < sign.right, JSON.stringify(geometry));
     return geometry;
   }
-  async function capture(name, snap) {
+  async function capture(name, snap, verifyFrame = false) {
     // Include the skin-change confirmation beside the agent's parachute.
     const w = Math.min(W, Math.ceil((name.startsWith('agent-') ? 1120 : snap.parachute.open ? 740 : 530) * S));
     const h = Math.min(H, Math.ceil((snap.parachute.open ? 850 : 630) * S));
@@ -171,7 +191,9 @@ async function run() {
       for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 80) opaque++;
       if (opaque > 800 && opaque < pixels.length / 4) break;
     }
-    assert.equal((await snapshot()).phase, snap.phase, name);
+    const after = await snapshot();
+    assert.equal(after.phase, snap.phase, name);
+    if (verifyFrame && after.stats.file !== snap.stats.file) return false;
     assert.ok(!image.isEmpty() && opaque > 800 && opaque < pixels.length / 4,
       JSON.stringify({ name, rect, opaque, pixels: pixels.length / 4 }));
     const file = 'pet-' + name + '.png';
@@ -195,6 +217,7 @@ async function run() {
       assert.ok(visible > 45 * S && visible < 90 * S, 'peek width ' + visible);
       return visible;
     }
+    return true;
   }
   function mouse(type, x, y) {
     win.webContents.sendInputEvent({ type, x: Math.round(x), y: Math.round(y), button:'left', clickCount:1,
@@ -273,8 +296,7 @@ async function run() {
   await until(s => s.parachute.open === 1, 'illustration at full size');
   assert.equal(await evalPet("window.__petPhysics.setCanopy('missing')"), false);
   for (const id of ids) {
-    assert.equal(await evalPet(`window.__petPhysics.setCanopy(${JSON.stringify(id)})`), true);
-    await evalPet('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    await selectCanopy(id);
     const snap = await snapshot();
     assert.equal(snap.parachute.canopyId, id);
     assert.equal(snap.parachute.providerId, second.parachute.providerId);
@@ -576,7 +598,9 @@ async function run() {
   const motion = word => win.webContents.send('pet:motion', word);
   async function comparePoses(engine) {
     motion('stand');
-    await pause(450);
+    // The previous chat acknowledgement can still be nodding after stand.
+    await until(s => s.mode === 'idle' && !s.gesture && !s.stats.turning && !s.stats.motion,
+      engine + ' idle before turn');
     const poses = parity[engine] = {};
     for (const seated of [false, true]) {
       const prefix = seated ? 'sit-' : '';
@@ -590,7 +614,8 @@ async function run() {
         motion(word);
         const frame = await until(s => {
           if (s.stats.seated !== seated || s.renderer !== engine) return false;
-          if (word === 'turn') return s.stats.turning && s.stats.sx < .94;
+          if (word === 'turn') return s.stats.turning && s.stats.sx < .94 &&
+            s.stats.motion === (seated ? 'sit' : 'turn');
           if (s.gesture !== word) return false;
           if (word === 'spin') return s.stats.sx < -.62;
           return Math.abs(s.stats.tilt) > .4 || Math.abs(s.stats.sy - 1) > .01;
@@ -614,13 +639,51 @@ async function run() {
   replies.set('使用精灵', { renderer:'sprite' });
   replies.set('使用骨骼', { renderer:'rig' });
   await ask('使用精灵');
-  const sprite = await until(s => s.renderer === 'sprite' && s.stats.cachedImages >= 37 && !s.stats.pendingIdle, 'sprite warmup', 20000);
+  const sprite = await until(s => s.renderer === 'sprite' && s.stats.cachedImages >= 58 &&
+    s.stats.decodedImages === s.stats.cachedImages && !s.stats.pendingIdle, 'sprite warmup', 20000);
   assert.equal(sprite.skin, end.skin);
-  assert.ok(sprite.stats.cachedImages <= 48);
+  assert.ok(sprite.stats.cachedImages <= 96);
   assert.equal(await evalPet("document.querySelectorAll('#petG canvas').length"), 0);
   const savedEngine = async () => JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8')).character.zenbotRenderer;
   assert.equal(await savedEngine(), 'sprite');
   await comparePoses('sprite');
+
+  const frameEvidence = {};
+  async function sampleFrames(id, total = 4) {
+    const seen = new Set(), captured = new Set();
+    // Accept only the frame that was still visible after the compositor copy.
+    // A fast step may require another cycle on a slower display.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      motion(id);
+      let snap = await until(s => s.stats.activeId === id && s.stats.motion === id, id + ' animation');
+      const deadline = performance.now() + 2500;
+      let previousIndex;
+      while (snap.stats.activeId === id && performance.now() < deadline) {
+        const { frameIndex, file, activeFrames, transitionMode } = snap.stats;
+        assert.ok(file.endsWith('/motions/' + id + '-' + frameIndex + '.png'), file);
+        assert.equal(activeFrames, 1);
+        if (previousIndex !== undefined && previousIndex !== frameIndex) assert.equal(transitionMode, 'direct');
+        previousIndex = frameIndex;
+        seen.add(frameIndex);
+        if (!captured.has(frameIndex) && await capture('sprite-' + id + '-' + frameIndex, snap, true)) {
+          captured.add(frameIndex);
+        }
+        if (captured.size === total) break;
+        await pause(8);
+        snap = await snapshot();
+      }
+      if (id === 'turn' || id === 'flap') {
+        await until(s => !s.gesture && !s.stats.turning && s.mode === 'idle', id + ' finish');
+      } else {
+        motion('stand');
+        await until(s => s.mode === 'idle' && !s.stats.turning, id + ' stop');
+      }
+      if (seen.size === total && captured.size >= 2) break;
+    }
+    frameEvidence[id] = { indices:[...seen].sort(), screenshots:[...captured].sort() };
+    assert.ok(seen.size >= (id === 'dance' ? 4 : 3) && captured.size >= 2, JSON.stringify(frameEvidence));
+  }
+  for (const id of ['turn', 'walk', 'run', 'dance', 'flap']) await sampleFrames(id, id === 'dance' ? 6 : 4);
   const skins = [];
   async function switchSkin(id) {
     const result = await evalPet("window.pet.selectCharacter({figure:'zenbot',skin:'" + id + "'})");
@@ -685,15 +748,24 @@ async function run() {
   await ask('精灵高抛');
   await until(s => s.phase === 'air' && s.vy < 0 && s.stats.activeId === 'jump', 'sprite ascent');
   await until(s => s.parachute.open === 1 && s.stats.activeId === 'flap', 'sprite canopy');
+  const spriteClearance = {};
   for (const id of ids) {
-    assert.equal(await evalPet("window.__petPhysics.setCanopy('" + id + "')"), true);
-    await pause(50);
+    await selectCanopy(id);
     const snap = await snapshot();
     assert.equal(snap.parachute.canopyId, id);
     assert.equal(snap.stats.activeId, 'flap');
-    assert.equal((await checkCanopy()).canopyId, id);
+    const measured = await checkCanopy();
+    assert.equal(measured.canopyId, id);
+    assert.ok(Number.isFinite(measured.spriteTop));
+    spriteClearance[id] = measured.spriteTop - measured.sign.bottom;
     await capture('sprite-' + id, snap);
   }
+  const fallingFrames = new Set();
+  await until(s => {
+    if (s.phase === 'air' && s.stats.activeId === 'flap') fallingFrames.add(s.stats.frameIndex);
+    return fallingFrames.size === 4;
+  }, 'all four parachute strokes');
+  frameEvidence.parachute = [...fallingFrames].sort();
   await until(s => s.phase === 'landing' && s.stats.activeId === 'stand', 'sprite land', 15000);
   await until(s => s.phase === 'none', 'sprite settled');
   await ask('使用骨骼');
@@ -701,8 +773,8 @@ async function run() {
   assert.equal(restored.skin, 'crimson-default');
   assert.equal(await savedEngine(), 'rig');
   assert.equal(await evalPet("document.querySelectorAll('#petG canvas').length"), 1);
-  evidence.sprite = { skins, cached:sprite.stats.cachedImages, faces:[...spriteFaces], actions:['jump+happy','shy','dance'],
-    held:shaking.stats.activeId, canopies:ids, restored:restored.renderer };
+  evidence.sprite = { skins, frameEvidence, decoded:sprite.stats.decodedImages, cached:sprite.stats.cachedImages, faces:[...spriteFaces], actions:['jump+happy','shy','dance'],
+    held:shaking.stats.activeId, canopies:ids, spriteClearance, restored:restored.renderer };
   assert.deepEqual(await evalPet('window.__violations'), []);
   console.log(JSON.stringify({ passed:true, reducedMotion, area, renderer:end.renderer, parts:end.stats.parts, maxSwing,
     evidence, flights, actionChecks, chatRequests, dualEngine:true, parity,
